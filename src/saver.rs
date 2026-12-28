@@ -101,7 +101,7 @@ fn brightness() -> Option<u32> {
         .ok()
 }
 
-fn set_brightness(v: u32) -> bool {
+pub fn set_brightness(v: u32) -> bool {
     powershell(&format!(
         "$ErrorActionPreference='Stop'; Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods | Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{Timeout=[uint32]0; Brightness=[byte]{}}} | Out-Null",
         v.min(100)
@@ -116,12 +116,19 @@ pub enum Job {
     Read,
     Dim,
     Restore(u32),
+    /// the same three for the blackout: read, set to 0, put back
+    BlackRead,
+    Black,
+    Unblack(u32),
 }
 
 pub enum Done {
     Was(Option<u32>),
     Dimmed(bool),
     Restored(bool),
+    BlackWas(Option<u32>),
+    Blacked(bool),
+    Unblacked(bool),
 }
 
 pub struct Screen {
@@ -139,6 +146,9 @@ impl Screen {
                     Job::Read => Done::Was(brightness()),
                     Job::Dim => Done::Dimmed(set_brightness(SCREEN)),
                     Job::Restore(v) => Done::Restored(set_brightness(v)),
+                    Job::BlackRead => Done::BlackWas(brightness()),
+                    Job::Black => Done::Blacked(set_brightness(0)),
+                    Job::Unblack(v) => Done::Unblacked(set_brightness(v)),
                 };
                 if tx.send(r).is_err() {
                     break;

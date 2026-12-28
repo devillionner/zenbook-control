@@ -5,6 +5,7 @@ mod backdrop;
 mod atk;
 mod autostart;
 mod battery;
+mod blackout;
 mod config;
 mod display;
 mod fps;
@@ -75,6 +76,9 @@ struct App {
     frames: fps::Counter,
     single: single::Single,
     screen: saver::Screen,
+    blackout: blackout::Blackout,
+    /// no new blackout before this time, while a mode change still sets the brightness
+    blackout_after: Instant,
     /// charger plugged in and Windows uptime (ms) at the last sensor tick
     ac_was: bool,
     tick_ms: u64,
@@ -244,6 +248,8 @@ impl App {
             frames: fps::Counter::new(),
             single,
             screen: saver::Screen::start(),
+            blackout: Default::default(),
+            blackout_after: Instant::now(),
             ac_was: power_status().0,
             tick_ms: uptime_ms(),
             reapply_at: None,
@@ -263,6 +269,10 @@ impl App {
                 pkg: 27.4, cpu: 13.1, gpu: 12.2, gpu_max: 16.8, temp: 88.0, temp_max: 96.0, util: 97.0,
                 throttle_secs: 410, short_secs: 95, unplugged_secs: 0, fps: 41.0,
             });
+        }
+        // left dark by a crash or a shutdown during the blackout
+        if let Some(v) = a.cfg.dim_saved {
+            a.screen.send(saver::Job::Unblack(v));
         }
         if a.cfg.apply_on_start {
             a.apply(a.cfg.active);
@@ -302,6 +312,11 @@ impl App {
         let Some(p) = self.cfg.profiles.get(i).cloned() else { return };
         if self.measure.is_some() {
             self.stop_measure(false);
+        }
+        // the mode sets its own brightness: wake first, so the two do not mix
+        if self.blackout.dark() {
+            self.unblack();
+            self.blackout_after = Instant::now() + Duration::from_secs(15);
         }
         let saver = self.saver_mode() == Some(i);
         let first = saver && !self.saver_on();
@@ -381,10 +396,50 @@ impl App {
                     true
                 }
                 saver::Done::Restored(ok) => ok || on,
+                // woken before the answer came: the screen is left alone
+                saver::Done::BlackWas(_) if !self.blackout.dark() => true,
+                saver::Done::BlackWas(Some(v)) => {
+                    // on disk before the screen goes dark; 0 does not replace a value not yet put back
+                    if v > 0 || self.cfg.dim_saved.is_none() {
+                        self.cfg.dim_saved = Some(v);
+                        config::save(&self.cfg);
+                    }
+                    self.screen.send(saver::Job::Black);
+                    true
+                }
+                saver::Done::BlackWas(None) => false,
+                saver::Done::Blacked(ok) => ok,
+                saver::Done::Unblacked(ok) => {
+                    if ok && !self.blackout.dark() {
+                        self.cfg.dim_saved = None;
+                        config::save(&self.cfg);
+                    }
+                    ok
+                }
             };
             if !ok {
                 self.status = "Не вдалося змінити яскравість.".into();
             }
+        }
+    }
+
+    fn check_blackout(&mut self) {
+        match self.blackout.tick(self.cfg.screen_off && Instant::now() >= self.blackout_after) {
+            Some(blackout::Change::Dark) => {
+                trace("blackout: on");
+                self.screen.send(saver::Job::BlackRead);
+            }
+            Some(blackout::Change::Woke) => self.unblack(),
+            None => {}
+        }
+    }
+
+    /// Close the black window, if shown, and put the brightness back.
+    fn unblack(&mut self) {
+        trace("blackout: off");
+        self.blackout.close();
+        if let Some(v) = self.cfg.dim_saved {
+            self.screen.send(saver::Job::Unblack(v));
         }
     }
 
@@ -969,8 +1024,20 @@ impl App {
                 "Поки увімкнено, екран не гасне і ноутбук сам не засинає. Працює, поки програма відкрита, хоч і згорнута в трей."
             );
             if ka.changed() {
-                keep_awake(self.cfg.keep_awake);
+                self.cfg.screen_off &= !self.cfg.keep_awake;
+                keep_awake(self.cfg.keep_awake || self.cfg.screen_off);
                 config::save(&self.cfg);
+            }
+            let so = ui.checkbox(&mut self.cfg.screen_off, "Не засинати, а екран гасити через 15 хв").on_hover_text(
+                "Після 15 хв без миші й клавіатури екран стане чорним з яскравістю 0, а ноутбук працюватиме далі. Миша чи клавіша повертають його. Працює, поки програма відкрита, хоч і згорнута в трей."
+            );
+            if so.changed() {
+                self.cfg.keep_awake &= !self.cfg.screen_off;
+                keep_awake(self.cfg.keep_awake || self.cfg.screen_off);
+                config::save(&self.cfg);
+            }
+            if self.cfg.screen_off {
+                hint(ui, "Кришку не закривай: із закритою кришкою ноутбук засне.");
             }
             if self.cfg.auto_game {
                 match (&self.game, self.before_game) {
@@ -1573,9 +1640,21 @@ impl eframe::App for App {
             self.show_window(ctx);
         }
         self.check_screen();
+        self.check_blackout();
         self.tick_sensors();
         self.run_tray(ctx);
-        ctx.request_repaint_after(Duration::from_millis(500));
+        ctx.request_repaint_after(Duration::from_millis(if self.blackout.dark() { 100 } else { 500 }));
+    }
+
+    /// The screen thread dies with the program, so the brightness is put back right here.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.blackout.close();
+        if let Some(v) = self.cfg.dim_saved {
+            if saver::set_brightness(v) {
+                self.cfg.dim_saved = None;
+                config::save(&self.cfg);
+            }
+        }
     }
 
     fn ui(&mut self, root: &mut egui::Ui, _f: &mut eframe::Frame) {
@@ -1789,7 +1868,7 @@ fn main() -> eframe::Result {
     eframe::run_native("Zenbook Control", opts, Box::new(|cc| {
         setup_style(&cc.egui_ctx);
         let mut app = App::new(single);
-        if app.cfg.keep_awake {
+        if app.cfg.keep_awake || app.cfg.screen_off {
             keep_awake(true);
         }
         app.look = Some(theme::Look::new(&cc.egui_ctx, app.cfg.theme));

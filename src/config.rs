@@ -85,6 +85,12 @@ pub struct Config {
     /// keep the screen on and the laptop awake while the app runs
     #[serde(default)]
     pub keep_awake: bool,
+    /// stay awake, but black out the screen after a while without input (excludes `keep_awake`)
+    #[serde(default)]
+    pub screen_off: bool,
+    /// brightness from before the blackout, until it is put back (survives a crash)
+    #[serde(default)]
+    pub dim_saved: Option<u32>,
     /// extra game exe names the user added
     #[serde(default)]
     pub game_exes: Vec<String>,
@@ -165,6 +171,8 @@ impl Default for Config {
             psr_stats: Default::default(),
             auto_game: true,
             keep_awake: false,
+            screen_off: false,
+            dim_saved: None,
             game_exes: Vec::new(),
             theme: 0,
             last_game: None,
