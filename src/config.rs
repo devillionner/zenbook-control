@@ -91,6 +91,12 @@ pub struct Config {
     /// brightness from before the blackout, until it is put back (survives a crash)
     #[serde(default)]
     pub dim_saved: Option<u32>,
+    /// the "stay awake with the lid closed" checkbox
+    #[serde(default)]
+    pub lid_on: bool,
+    /// lid actions from before, per power plan; while the checkbox is off, what is still to be put back
+    #[serde(default)]
+    pub lid_saved: crate::lid::Saved,
     /// extra game exe names the user added
     #[serde(default)]
     pub game_exes: Vec<String>,
@@ -173,6 +179,8 @@ impl Default for Config {
             keep_awake: false,
             screen_off: false,
             dim_saved: None,
+            lid_on: false,
+            lid_saved: Default::default(),
             game_exes: Vec::new(),
             theme: 0,
             last_game: None,

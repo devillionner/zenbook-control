@@ -29,11 +29,11 @@ unsafe extern "system" {
     fn PowerSetUserConfiguredDCPowerMode(mode: *const GUID) -> u32;
 }
 
-fn guid(s: &str) -> Option<GUID> {
+pub fn guid(s: &str) -> Option<GUID> {
     GUID::try_from(s).ok()
 }
 
-fn active_plan() -> Option<String> {
+pub fn active_plan() -> Option<String> {
     let mut p: *mut GUID = std::ptr::null_mut();
     unsafe {
         if !PowerGetActiveScheme(None, &mut p).is_ok() || p.is_null() {

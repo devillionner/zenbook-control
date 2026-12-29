@@ -10,6 +10,7 @@ mod config;
 mod display;
 mod fps;
 mod games;
+mod lid;
 mod plan;
 mod saver;
 mod sensors;
@@ -25,6 +26,10 @@ use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTE
 
 struct App {
     cfg: config::Config,
+    /// lid action of the active plan, read once a second
+    lid_now: Option<(u32, u32)>,
+    /// why the lid setting could not be changed
+    lid_err: Option<&'static str>,
     atk: Option<atk::Atk>,
     sens: sensors::Sensors,
     last: sensors::Reading,
@@ -214,6 +219,8 @@ impl App {
         let psr_reg = display::psr_enabled();
         trace("new: done");
         let mut a = App {
+            lid_now: lid::now(),
+            lid_err: None,
             atk,
             sens,
             last: Default::default(),
@@ -291,6 +298,7 @@ impl App {
                 }
             }
         }
+        a.lid_follow();
         // remember which PSR setting was active when Windows started
         let now_min = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 60).unwrap_or(0);
         let up_min = uptime_ms() / 60_000;
@@ -350,12 +358,58 @@ impl App {
             plan::apply(p.cpu_max, p.boost)
         };
         config::save(&self.cfg);
+        // the mode may have switched the power plan
+        self.lid_follow();
         self.status = match (asus, win) {
             (true, true) if !bad.is_empty() => format!("«{}»: не вдалося змінити {}.", p.name, bad.join(", ")),
             (true, true) => format!("Увімкнено режим «{}».", p.name),
             (false, _) => format!("«{}»: вентилятор ASUS не перемкнувся, перевір драйвер ASUS System Control Interface.", p.name),
             (true, false) => format!("«{}»: вентилятор перемкнувся, але план живлення Windows не змінився.", p.name),
         };
+    }
+
+    /// Checkbox on: the active power plan has to have the lid option too.
+    /// Checkbox off: only try again to put back what could not be put back.
+    fn lid_follow(&mut self) {
+        if self.cfg.lid_on {
+            if lid::now() != Some(lid::OPEN) {
+                self.lid_open();
+            }
+        } else if !self.cfg.lid_saved.is_empty() {
+            self.lid_restore();
+        }
+        self.lid_now = lid::now();
+    }
+
+    /// A click on the checkbox.
+    fn set_lid(&mut self, on: bool) {
+        self.cfg.lid_on = on && self.lid_open();
+        if !self.cfg.lid_on {
+            // after a failed turn on this undoes a half-done change and keeps its error
+            let err = self.lid_err.filter(|_| on);
+            self.lid_restore();
+            self.lid_err = err.or(self.lid_err);
+        }
+        config::save(&self.cfg);
+        self.lid_now = lid::now();
+    }
+
+    fn lid_open(&mut self) -> bool {
+        self.lid_err = match lid::remember(&mut self.cfg.lid_saved) {
+            Some((plan, _)) => {
+                // on disk before anything changes, so it can be put back even after a crash
+                config::save(&self.cfg);
+                (!lid::open(&plan)).then_some("Не вдалося змінити дію кришки (powercfg). Ноутбук може заснути, коли її закриєш. Можливо, потрібні права адміністратора.")
+            }
+            None => Some("Не вдалося прочитати дію кришки в плані живлення, тому нічого не змінено."),
+        };
+        self.lid_err.is_none()
+    }
+
+    fn lid_restore(&mut self) {
+        self.lid_err = (!lid::restore(&mut self.cfg.lid_saved))
+            .then_some("Не вдалося повернути попередню дію кришки (powercfg). Можливо, потрібні права адміністратора.");
+        config::save(&self.cfg);
     }
 
     /// Set the current mode and the charge limit again: Windows and the ASUS firmware may
@@ -680,6 +734,10 @@ impl App {
         }
         if self.measure.as_ref().is_some_and(|m| m.start.elapsed() >= Duration::from_secs(MEASURE_SECS)) {
             self.stop_measure(true);
+        }
+        let now = lid::now();
+        if now != self.lid_now {
+            self.lid_follow();
         }
         // a long gap between ticks means the laptop slept; wait a little for the drivers
         let (ac, ms) = (power_status().0, uptime_ms());
@@ -1036,7 +1094,25 @@ impl App {
                 keep_awake(self.cfg.keep_awake || self.cfg.screen_off);
                 config::save(&self.cfg);
             }
-            if self.cfg.screen_off {
+            let mut lid_on = self.cfg.lid_on;
+            let lc = ui.checkbox(&mut lid_on, "Не засинати із закритою кришкою").on_hover_text(
+                "Дія закриття кришки стає «нічого не робити», на зарядці й від батареї. Діє, навіть коли програму закрито; зніми галочку, щоб повернути як було. Засинання від простою це не вимикає: для того галочка «Не засинати» вище."
+            );
+            if lc.changed() {
+                self.set_lid(lid_on);
+            }
+            if let Some(e) = self.lid_err {
+                wrap(ui, egui::RichText::new(e).color(WARN));
+            }
+            if self.cfg.lid_on {
+                if self.lid_now == Some(lid::OPEN) {
+                    hint(ui, "Із закритою кришкою ноутбук гріється: не клади його увімкненим у сумку.");
+                } else {
+                    wrap(ui, egui::RichText::new("Зараз Windows не тримає це налаштування: із закритою кришкою ноутбук може заснути.").color(WARN));
+                }
+            } else if self.lid_now == Some(lid::OPEN) {
+                hint(ui, "Windows уже налаштована не засинати із закритою кришкою (так було й без цієї галочки).");
+            } else if self.cfg.screen_off {
                 hint(ui, "Кришку не закривай: із закритою кришкою ноутбук засне.");
             }
             if self.cfg.auto_game {
