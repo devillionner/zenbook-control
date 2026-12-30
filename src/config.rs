@@ -82,7 +82,7 @@ pub struct Config {
     #[serde(default)]
     pub psr_stats: [Stat; 2],
     /// switch to the game mode while a game runs, then back
-    #[serde(default = "yes")]
+    #[serde(default)]
     pub auto_game: bool,
     /// keep the screen on and the laptop awake while the app runs
     #[serde(default)]
@@ -115,7 +115,7 @@ pub struct Config {
     #[serde(default = "normal")]
     pub saver_return: usize,
     /// turn the energy-saving mode on without the charger, and back when it is plugged in
-    #[serde(default = "yes")]
+    #[serde(default)]
     pub auto_saver: bool,
     /// the energy-saving mode holds back the frame rate of games too
     #[serde(default = "yes")]
@@ -192,7 +192,7 @@ impl Default for Config {
             boot_min: 0,
             psr_at_boot: None,
             psr_stats: Default::default(),
-            auto_game: true,
+            auto_game: false,
             keep_awake: false,
             screen_off: false,
             dim_saved: None,
@@ -203,7 +203,7 @@ impl Default for Config {
             last_game: None,
             saver: None,
             saver_return: normal(),
-            auto_saver: true,
+            auto_saver: false,
             saver_games: true,
             saver_auto: false,
             last_ac: None,
