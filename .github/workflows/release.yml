@@ -1,0 +1,40 @@
+# Every change on main becomes a release; the program updates itself from the newest one.
+name: Release
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', LICENSE]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        env:
+          ZC_COMMIT: ${{ github.sha }}
+          ZC_RELEASE: '1'
+          # no Visual C++ runtime needed on the user's laptop
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable-x86_64-pc-windows-msvc
+          cargo build --release --locked
+      - name: Check that it starts
+        run: |
+          $p = Start-Process target\release\zenbook-control.exe -ArgumentList '--check' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "exit code $($p.ExitCode)" }
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: build-${{ github.run_number }}
+        run: |
+          Copy-Item target\release\zenbook-control.exe .
+          Set-Content version.txt "$env:GITHUB_SHA $env:TAG" -Encoding ascii
+          gh release create $env:TAG zenbook-control.exe version.txt --target $env:GITHUB_SHA --title "Zenbook Control $env:TAG" --notes "$(git log -1 --format=%s)" --latest
+          if ($LASTEXITCODE -ne 0) { exit 1 }

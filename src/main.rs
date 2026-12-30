@@ -201,12 +201,6 @@ fn uptime_ms() -> u64 {
     unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
 }
 
-/// Building an update takes a few percent of the battery: only an almost empty one has to wait.
-fn enough_power() -> bool {
-    let (ac, percent) = power_status();
-    ac || percent >= 20
-}
-
 fn power_status() -> (bool, u8) {
     let mut s = SYSTEM_POWER_STATUS::default();
     unsafe {
@@ -318,7 +312,7 @@ impl App {
             a.reapply_at = Some(Instant::now() + Duration::from_secs(3));
         }
         if a.cfg.auto_update && a.shot.is_none() {
-            a.updater.check(true, enough_power);
+            a.updater.check(true);
         }
         a.lid_follow();
         // remember which PSR setting was active when Windows started
@@ -1646,7 +1640,7 @@ impl App {
                 config::save(&self.cfg);
             }
             if ui.checkbox(&mut self.cfg.auto_update, "Оновлюватися під час запуску").on_hover_text(
-                "Бере нову версію з GitHub, збирає її у фоні й замінює стару. Збирання триває кілька хвилин. Якщо заряду менше 20%, чекає на зарядку."
+                "Завантажує готову нову версію з GitHub, перевіряє, що вона запускається, і замінює стару."
             ).changed() {
                 config::save(&self.cfg);
             }
@@ -1655,8 +1649,7 @@ impl App {
                 update::State::Idle => (hint_color(ui), "Оновлення ще не перевірялися.".to_string()),
                 update::State::Checking => (hint_color(ui), "Перевіряю оновлення…".to_string()),
                 update::State::Latest => (GOOD, "●  Встановлено найновішу версію.".to_string()),
-                update::State::WaitCharger => (WARN, "●  Є нова версія. Заряду менше 20%, тож встановиться, коли під'єднаєш зарядку.".to_string()),
-                update::State::Building => (hint_color(ui), "Збираю нову версію, це кілька хвилин. Програмою можна користуватися.".to_string()),
+                update::State::Downloading => (hint_color(ui), "Завантажую нову версію…".to_string()),
                 update::State::Ready => (GOOD, "●  Нову версію встановлено, лишилося перезапустити програму.".to_string()),
                 update::State::Failed(e) => (WARN, format!("●  Не вдалося оновити: {e}.")),
             };
@@ -1666,7 +1659,7 @@ impl App {
                     self.restart(ui.ctx());
                 }
             } else if ui.add_enabled(!self.updater.busy(), egui::Button::new("Перевірити оновлення")).clicked() {
-                self.updater.check(false, enough_power);
+                self.updater.check(false);
             }
         });
     }

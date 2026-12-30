@@ -1,21 +1,19 @@
-//! Updates itself from the main branch on GitHub: a private clone next to the program is pulled
-//! with the user's own git sign-in, built with the local Rust, checked, and put in place of the
-//! running exe. Nothing is replaced until the new build has started once without an error.
+//! Updates itself from GitHub: every change on main is built there into a release. A newer one is
+//! downloaded, started once as a check, and put in place of the running exe.
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-const REPO: &str = "https://github.com/devillionner/zenbook-control.git";
-const EXE: &str = "zenbook-control.exe";
+const REPO: &str = "https://github.com/devillionner/zenbook-control";
 /// no console window
 const NO_WINDOW: u32 = 0x0800_0000;
-/// idle priority, inherited by the compiler, so a build does not slow anything else down
-const IDLE: u32 = 0x0000_0040;
 /// Commit this exe was built from; None when built by hand without git.
 const COMMIT: Option<&str> = option_env!("ZC_COMMIT");
+/// Built on GitHub, so it may replace itself wherever it lies.
+const RELEASE: bool = option_env!("ZC_RELEASE").is_some();
 /// Start the exe only to see that it runs.
 pub const CHECK: &str = "--check";
 /// Wait for the old copy (process id follows) to close first.
@@ -26,9 +24,7 @@ pub enum State {
     Idle,
     Checking,
     Latest,
-    /// a new version waits: the battery is almost empty and there is no charger
-    WaitCharger,
-    Building,
+    Downloading,
     /// new exe is in place, the program has to start again
     Ready,
     Failed(String),
@@ -41,6 +37,7 @@ pub struct Updater {
 
 impl Updater {
     pub fn new() -> Self {
+        me();
         Updater { state: Arc::new(Mutex::new(State::Idle)), busy: Default::default() }
     }
 
@@ -54,7 +51,7 @@ impl Updater {
 
     /// Look for a new version in the background. `at_start`: right after Windows starts there may
     /// be no network yet, so try for a few minutes.
-    pub fn check(&self, at_start: bool, enough_power: fn() -> bool) {
+    pub fn check(&self, at_start: bool) {
         if self.state() == State::Ready || self.busy.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -66,7 +63,7 @@ impl Updater {
                 }
             };
             set(State::Checking);
-            let end = run(&set, if at_start { 10 } else { 1 }, enough_power).unwrap_or_else(State::Failed);
+            let end = run(&set, if at_start { 10 } else { 1 }).unwrap_or_else(State::Failed);
             if let State::Failed(e) = &end {
                 crate::trace(&format!("update: {e}"));
             }
@@ -76,133 +73,86 @@ impl Updater {
     }
 }
 
-/// %LOCALAPPDATA%\ZenbookControl
-fn home() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("ZenbookControl"))
+/// Path of this exe, remembered at start: later the file may have been renamed.
+fn me() -> Option<&'static Path> {
+    static ME: OnceLock<Option<PathBuf>> = OnceLock::new();
+    ME.get_or_init(|| std::env::current_exe().ok()).as_deref()
 }
 
-fn run(set: &dyn Fn(State), tries: u32, enough_power: fn() -> bool) -> Result<State, String> {
-    let home = home().ok_or("немає папки LOCALAPPDATA")?;
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+/// Installed with install-app.ps1: %LOCALAPPDATA%\ZenbookControl
+fn installed(exe: &Path) -> bool {
+    let home = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("ZenbookControl"));
+    home.is_some_and(|h| exe.parent().is_some_and(|d| d.as_os_str().eq_ignore_ascii_case(h.as_os_str())))
+}
+
+fn run(set: &dyn Fn(State), tries: u32) -> Result<State, String> {
+    let me = me().ok_or("невідомо, де лежить програма")?;
     // a copy started from the build folder is being worked on: leave it alone
-    if !me.parent().is_some_and(|d| d.as_os_str().eq_ignore_ascii_case(home.as_os_str())) {
-        return Err("оновлюється лише встановлена програма (install-app.ps1)".into());
+    if !RELEASE && !installed(me) {
+        return Err("ця копія зібрана вручну й не встановлена".into());
     }
     let mut left = tries;
-    let head = loop {
-        match remote_head() {
-            Ok(h) => break h,
+    let (commit, tag) = loop {
+        match newest() {
+            Ok(v) => break v,
             Err(e) if left <= 1 => return Err(e),
             Err(_) => {}
         }
         left -= 1;
         std::thread::sleep(Duration::from_secs(30));
     };
-    if COMMIT == Some(head.as_str()) {
-        return Ok(State::Latest);
-    }
-    while !enough_power() {
-        set(State::WaitCharger);
-        std::thread::sleep(Duration::from_secs(20));
-    }
-    set(State::Building);
-    let src = home.join("src");
-    let commit = pull(&src)?;
     if COMMIT == Some(commit.as_str()) {
         return Ok(State::Latest);
     }
-    let new = build(&src, &commit, &home.join("update.log"))?;
-    install(&new, &me)?;
-    crate::trace(&format!("update: installed {commit}"));
+    set(State::Downloading);
+    // next to the program, with an .exe name so that it can be started
+    let new = me.with_file_name("zenbook-control-new.exe");
+    curl(&format!("{REPO}/releases/download/{tag}/zenbook-control.exe"), Some(&new))?;
+    let runs = Command::new(&new).arg(CHECK).creation_flags(NO_WINDOW).status().is_ok_and(|s| s.success());
+    if !runs {
+        let _ = std::fs::remove_file(&new);
+        return Err("нова версія не запускається, лишив стару".into());
+    }
+    install(&new, me)?;
+    crate::trace(&format!("update: installed {tag} {commit}"));
     Ok(State::Ready)
 }
 
-fn command(exe: &str) -> Command {
-    let mut c = Command::new(exe);
-    c.creation_flags(NO_WINDOW | IDLE).stdin(Stdio::null());
-    c
-}
-
-/// Never opens a sign-in window: it uses the sign-in git already has, or fails.
-fn git(args: &[&str]) -> Result<String, String> {
-    let o: Output = command("git")
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .output()
-        .map_err(|_| "не знайдено git".to_string())?;
+/// curl comes with Windows 10 and 11.
+fn curl(url: &str, to: Option<&Path>) -> Result<String, String> {
+    let sys = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let mut c = Command::new(PathBuf::from(sys).join("System32").join("curl.exe"));
+    c.creation_flags(NO_WINDOW).stdin(Stdio::null());
+    c.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--max-time", "600"]);
+    if let Some(p) = to {
+        c.arg("-o").arg(p);
+    }
+    let o = c.arg(url).output().map_err(|_| "не знайдено curl".to_string())?;
     if o.status.success() {
         return Ok(String::from_utf8_lossy(&o.stdout).trim().to_string());
     }
-    let e = String::from_utf8_lossy(&o.stderr);
-    crate::trace(&format!("update: git {}: {}", args.first().unwrap_or(&""), e.trim()));
-    let l = e.to_lowercase();
-    Err(if l.contains("resolve host") || l.contains("connect") || l.contains("timed out") {
-        "немає зв'язку з GitHub".into()
-    } else if ["authentication", "username", "credential", "not found", "403"].iter().any(|w| l.contains(w)) {
-        "git на цьому ноутбуці не має доступу до репозиторію, увійди в GitHub".into()
-    } else {
-        "git повернув помилку, подробиці в zenbook-control.log".into()
-    })
+    crate::trace(&format!("update: {url}: {}", String::from_utf8_lossy(&o.stderr).trim()));
+    // 22: the server answered with an error, such as "no such file"
+    Err(if o.status.code() == Some(22) { "на GitHub немає готової версії" } else { "немає зв'язку з GitHub" }.into())
 }
 
-fn remote_head() -> Result<String, String> {
-    let s = git(&["ls-remote", REPO, "refs/heads/main"])?;
-    let h = s.split_whitespace().next().unwrap_or("");
-    if h.len() == 40 { Ok(h.to_string()) } else { Err("на GitHub немає гілки main".into()) }
-}
-
-/// Newest main in `src`; returns its commit.
-fn pull(src: &Path) -> Result<String, String> {
-    let dir = src.to_string_lossy();
-    if git(&["-C", &dir, "rev-parse", "--verify", "HEAD"]).is_err() {
-        // missing, or a clone cut short
-        if src.exists() {
-            std::fs::remove_dir_all(src).map_err(|e| e.to_string())?;
-        }
-        git(&["clone", "--quiet", "--depth", "1", "--branch", "main", REPO, &dir])?;
-    } else {
-        git(&["-C", &dir, "fetch", "--quiet", "--depth", "1", REPO, "main"])?;
-        git(&["-C", &dir, "reset", "--quiet", "--hard", "FETCH_HEAD"])?;
+/// Commit and tag of the newest release.
+fn newest() -> Result<(String, String), String> {
+    let s = curl(&format!("{REPO}/releases/latest/download/version.txt"), None)?;
+    let mut w = s.split_whitespace();
+    match (w.next(), w.next()) {
+        (Some(c), Some(t)) if c.len() == 40 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => Ok((c.into(), t.into())),
+        _ => Err("незрозуміла відповідь GitHub".into()),
     }
-    git(&["-C", &dir, "rev-parse", "HEAD"])
-}
-
-fn build(src: &Path, commit: &str, log: &Path) -> Result<PathBuf, String> {
-    let out = std::fs::File::create(log).map_err(|e| e.to_string())?;
-    let err = out.try_clone().map_err(|e| e.to_string())?;
-    let cargo = std::env::var_os("USERPROFILE")
-        .map(|u| PathBuf::from(u).join(".cargo").join("bin").join("cargo.exe"))
-        .filter(|p| p.exists())
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "cargo".into());
-    let target = src.join("target");
-    let ok = command(&cargo)
-        .args(["build", "--release", "--locked"])
-        .current_dir(src)
-        .env("ZC_COMMIT", commit)
-        .env("CARGO_TARGET_DIR", &target)
-        .stdout(out)
-        .stderr(err)
-        .status()
-        .map_err(|_| "не знайдено cargo (Rust)".to_string())?
-        .success();
-    if !ok {
-        return Err("нова версія не зібралася, подробиці в update.log".into());
-    }
-    let exe = target.join("release").join(EXE);
-    let runs = command(&exe.to_string_lossy()).arg(CHECK).status().is_ok_and(|s| s.success());
-    if runs { Ok(exe) } else { Err("нова версія не запускається, лишив стару".into()) }
 }
 
 /// Windows lets a running exe be renamed, not overwritten: the old one steps aside.
 fn install(new: &Path, me: &Path) -> Result<(), String> {
-    let (next, old) = (me.with_extension("new"), me.with_extension("old"));
+    let old = me.with_extension("old");
     let e = |e: std::io::Error| format!("не вдалося замінити файл програми: {e}");
-    std::fs::copy(new, &next).map_err(e)?;
     let _ = std::fs::remove_file(&old);
     std::fs::rename(me, &old).map_err(e)?;
-    if let Err(x) = std::fs::rename(&next, me) {
+    if let Err(x) = std::fs::rename(new, me) {
         let _ = std::fs::rename(&old, me);
         return Err(e(x));
     }
@@ -211,7 +161,7 @@ fn install(new: &Path, me: &Path) -> Result<(), String> {
 
 /// Start the new version; it waits until this one has closed.
 pub fn start_new(minimized: bool) -> bool {
-    let Some(exe) = home().map(|h| h.join(EXE)) else { return false };
+    let Some(exe) = me() else { return false };
     let mut c = Command::new(exe);
     c.arg(AFTER).arg(std::process::id().to_string());
     if minimized {
