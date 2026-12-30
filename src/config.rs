@@ -121,6 +121,9 @@ pub struct Config {
     /// charger state already handled, so a change made while the app was closed is seen too
     #[serde(default)]
     pub last_ac: Option<bool>,
+    /// look for a new version on GitHub at start and install it
+    #[serde(default = "yes")]
+    pub auto_update: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -198,6 +201,7 @@ impl Default for Config {
             auto_saver: true,
             saver_auto: false,
             last_ac: None,
+            auto_update: true,
         }
     }
 }

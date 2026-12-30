@@ -16,6 +16,7 @@ mod saver;
 mod sensors;
 mod single;
 mod sound;
+mod update;
 
 use eframe::egui;
 use std::collections::VecDeque;
@@ -89,6 +90,9 @@ struct App {
     tick_ms: u64,
     /// when to set the mode again after a charger change or sleep
     reapply_at: Option<Instant>,
+    updater: update::Updater,
+    /// the "new version is ready" message was shown
+    update_told: bool,
 }
 
 struct GameRun {
@@ -260,6 +264,8 @@ impl App {
             ac_was: power_status().0,
             tick_ms: uptime_ms(),
             reapply_at: None,
+            updater: update::Updater::new(),
+            update_told: false,
             hwnd: 0,
             backdrop_for: None,
             tray: None,
@@ -304,6 +310,9 @@ impl App {
             a.cfg.last_ac = Some(a.ac_was);
         } else if a.cfg.last_ac != Some(a.ac_was) {
             a.reapply_at = Some(Instant::now() + Duration::from_secs(3));
+        }
+        if a.cfg.auto_update && a.shot.is_none() {
+            a.updater.check(true, || power_status().0);
         }
         a.lid_follow();
         // remember which PSR setting was active when Windows started
@@ -995,6 +1004,32 @@ impl App {
         }
     }
 
+    /// A new version is in place: start it at once while the window is hidden and no game runs,
+    /// otherwise wait for that or for the button in the settings.
+    fn check_update(&mut self, ctx: &egui::Context) {
+        if self.quitting || self.updater.state() != update::State::Ready {
+            return;
+        }
+        if !self.update_told {
+            self.update_told = true;
+            self.status = "Нову версію встановлено. Запуститься, коли згорнеш програму в трей.".into();
+        }
+        let playing = self.game.is_some() || self.run.is_some();
+        if self.hidden && !playing && self.measure.is_none() && !self.blackout.dark() {
+            self.restart(ctx);
+        }
+    }
+
+    fn restart(&mut self, ctx: &egui::Context) {
+        config::save(&self.cfg);
+        // either way not again: the new version also starts with the next launch
+        self.quitting = update::start_new(self.hidden);
+        if self.quitting {
+            trace("update: restart");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     fn run_tray(&mut self, ctx: &egui::Context) {
         let msgs = self.tray.as_ref().map(|t| t.poll()).unwrap_or_default();
         for m in msgs {
@@ -1604,6 +1639,29 @@ impl App {
             if ui.checkbox(&mut self.cfg.apply_on_start, "Під час запуску вмикати останній режим і ліміт заряду").changed() {
                 config::save(&self.cfg);
             }
+            if ui.checkbox(&mut self.cfg.auto_update, "Оновлюватися під час запуску").on_hover_text(
+                "Бере нову версію з GitHub, збирає її у фоні й замінює стару. Збирання триває кілька хвилин і йде лише від зарядки."
+            ).changed() {
+                config::save(&self.cfg);
+            }
+            let st = self.updater.state();
+            let (col, text) = match &st {
+                update::State::Idle => (hint_color(ui), "Оновлення ще не перевірялися.".to_string()),
+                update::State::Checking => (hint_color(ui), "Перевіряю оновлення…".to_string()),
+                update::State::Latest => (GOOD, "●  Встановлено найновішу версію.".to_string()),
+                update::State::WaitCharger => (WARN, "●  Є нова версія. Встановиться, коли під'єднаєш зарядку.".to_string()),
+                update::State::Building => (hint_color(ui), "Збираю нову версію, це кілька хвилин. Програмою можна користуватися.".to_string()),
+                update::State::Ready => (GOOD, "●  Нову версію встановлено, лишилося перезапустити програму.".to_string()),
+                update::State::Failed(e) => (WARN, format!("●  Не вдалося оновити: {e}.")),
+            };
+            wrap(ui, egui::RichText::new(text).color(col));
+            if st == update::State::Ready {
+                if ui.button("Перезапустити зараз").clicked() {
+                    self.restart(ui.ctx());
+                }
+            } else if ui.add_enabled(!self.updater.busy(), egui::Button::new("Перевірити оновлення")).clicked() {
+                self.updater.check(false, || power_status().0);
+            }
         });
     }
 
@@ -1796,6 +1854,7 @@ impl eframe::App for App {
         self.check_blackout();
         self.tick_sensors();
         self.run_tray(ctx);
+        self.check_update(ctx);
         ctx.request_repaint_after(Duration::from_millis(if self.blackout.dark() { 100 } else { 500 }));
     }
 
@@ -2007,7 +2066,11 @@ fn keep_awake(on: bool) {
 }
 
 fn main() -> eframe::Result {
+    if std::env::args().any(|a| a == update::CHECK) {
+        return Ok(());
+    }
     trace("start");
+    update::wait_for_old();
     let Some(single) = single::Single::take(!std::env::args().any(|a| a == autostart::FLAG)) else {
         trace("already running");
         return Ok(());
