@@ -26,7 +26,7 @@ pub enum State {
     Idle,
     Checking,
     Latest,
-    /// a new version waits until the charger is plugged in
+    /// a new version waits: the battery is almost empty and there is no charger
     WaitCharger,
     Building,
     /// new exe is in place, the program has to start again
@@ -54,7 +54,7 @@ impl Updater {
 
     /// Look for a new version in the background. `at_start`: right after Windows starts there may
     /// be no network yet, so try for a few minutes.
-    pub fn check(&self, at_start: bool, on_charger: fn() -> bool) {
+    pub fn check(&self, at_start: bool, enough_power: fn() -> bool) {
         if self.state() == State::Ready || self.busy.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -66,7 +66,7 @@ impl Updater {
                 }
             };
             set(State::Checking);
-            let end = run(&set, if at_start { 10 } else { 1 }, on_charger).unwrap_or_else(State::Failed);
+            let end = run(&set, if at_start { 10 } else { 1 }, enough_power).unwrap_or_else(State::Failed);
             if let State::Failed(e) = &end {
                 crate::trace(&format!("update: {e}"));
             }
@@ -81,7 +81,7 @@ fn home() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("ZenbookControl"))
 }
 
-fn run(set: &dyn Fn(State), tries: u32, on_charger: fn() -> bool) -> Result<State, String> {
+fn run(set: &dyn Fn(State), tries: u32, enough_power: fn() -> bool) -> Result<State, String> {
     let home = home().ok_or("немає папки LOCALAPPDATA")?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     // a copy started from the build folder is being worked on: leave it alone
@@ -101,7 +101,7 @@ fn run(set: &dyn Fn(State), tries: u32, on_charger: fn() -> bool) -> Result<Stat
     if COMMIT == Some(head.as_str()) {
         return Ok(State::Latest);
     }
-    while !on_charger() {
+    while !enough_power() {
         set(State::WaitCharger);
         std::thread::sleep(Duration::from_secs(20));
     }
