@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod arc;
 mod tray;
 mod theme;
 mod backdrop;
@@ -368,7 +369,11 @@ impl App {
         }
         let asus = self.atk.as_ref().map(|a| a.set(atk::DEV_MODE, p.asus_mode)).unwrap_or(false);
         let win = if saver {
-            bad = saver::enable(p.cpu_max, p.boost);
+            bad = {
+                // known only when the driver supports it
+                let games = self.cfg.saver_games && self.cfg.saver.as_ref().is_some_and(|b| b.games.is_some());
+                saver::enable(p.cpu_max, p.boost, games)
+            };
             true
         } else {
             plan::apply(p.cpu_max, p.boost)
@@ -438,6 +443,21 @@ impl App {
             self.status = status;
         }
         trace("power: mode set again");
+    }
+
+    /// The checkbox about games changed: act at once if the energy-saving mode is on.
+    fn set_saver_games(&mut self) {
+        if self.saver_on() {
+            let before = self.cfg.saver.as_ref().and_then(|b| b.games);
+            let want = if self.cfg.saver_games { Some(arc::MAX_BATTERY) } else { before };
+            let done = before.is_some() && want.is_some_and(arc::set_endurance);
+            self.status = match (done, self.cfg.saver_games) {
+                (false, _) => "Не вдалося змінити кадри в іграх: драйвер Intel цього не підтримує.".into(),
+                (true, true) => "Ігри теж стримуються.".into(),
+                (true, false) => "Ігри більше не стримуються.".into(),
+            };
+        }
+        config::save(&self.cfg);
     }
 
     /// Without the charger: the energy-saving mode. With it again: the mode from before.
@@ -1188,6 +1208,15 @@ impl App {
                 );
                 if cs.changed() {
                     config::save(&self.cfg);
+                }
+            }
+            if let Some(s) = self.saver_mode() {
+                let name = self.cfg.profiles[s].name.clone();
+                let cg = ui.checkbox(&mut self.cfg.saver_games, format!("У режимі «{name}» стримувати й ігри")).on_hover_text(
+                    "Без цього режим обмежує лише процесор, а відеоядро в грі може брати майже всю потужність. Драйвер Intel (Endurance Gaming) зменшує кількість кадрів, тож ноутбук тихіший і довше працює, але картинка менш плавна. Діє не в усіх іграх."
+                );
+                if cg.changed() {
+                    self.set_saver_games();
                 }
             }
             let ka = ui.checkbox(&mut self.cfg.keep_awake, "Не вимикати екран").on_hover_text(

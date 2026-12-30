@@ -183,18 +183,20 @@ pub fn snapshot(old: SaverBefore) -> SaverBefore {
     })
 }
 
-/// Add the charger limits if missing: a snapshot made by an older version has none.
+/// Add the charger limits and the games setting if missing: a snapshot made by an older version has none.
 pub fn charger_limits(b: SaverBefore) -> SaverBefore {
     SaverBefore {
         cpu_max_ac: b.cpu_max_ac.or_else(|| read_ac(SUB_PROC, PROC_MAX)),
         cpu_max_p_ac: b.cpu_max_p_ac.or_else(|| read_ac(SUB_PROC, PROC_MAX_P)),
         boost_ac: b.boost_ac.or_else(|| read_ac(SUB_PROC, BOOST)),
+        games: b.games.or_else(crate::arc::endurance),
         ..b
     }
 }
 
 /// Turn the mode on (all but the brightness). Returns what could not be changed.
-pub fn enable(cpu_max: u32, boost: u32) -> Vec<&'static str> {
+/// `games`: hold back the frame rate of games, for a laptop where the driver can do it.
+pub fn enable(cpu_max: u32, boost: u32, games: bool) -> Vec<&'static str> {
     let mut bad = Vec::new();
     let cpu = cpu_max.clamp(5, CPU_TOP);
     let mut ok = true;
@@ -215,6 +217,9 @@ pub fn enable(cpu_max: u32, boost: u32) -> Vec<&'static str> {
     // power modes work only with the Balanced plan, so after it
     if !set_power_modes(Some(EFFICIENT), Some(EFFICIENT)) {
         bad.push("режим живлення Windows");
+    }
+    if games && !crate::arc::set_endurance(crate::arc::MAX_BATTERY) {
+        bad.push("кадри в іграх");
     }
     bad
 }
@@ -249,6 +254,12 @@ pub fn restore(b: &mut SaverBefore) -> Vec<&'static str> {
     }
     if b.mode_ac.is_some() || b.mode_dc.is_some() {
         bad.push("режим живлення Windows");
+    }
+    if b.games.is_some_and(crate::arc::set_endurance) {
+        b.games = None;
+    }
+    if b.games.is_some() {
+        bad.push("кадри в іграх");
     }
     if pc(&["/setactive", b.plan.as_deref().unwrap_or("SCHEME_CURRENT")]) {
         b.plan = None;
