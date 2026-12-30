@@ -39,6 +39,8 @@ struct App {
     tick: Instant,
     fan: Option<u32>,
     mode_raw: Option<u32>,
+    /// seconds in a row that the laptop has been in another fan mode than the chosen one
+    drift: u32,
     status: String,
     batt: Option<battery::Battery>,
     batt_w: Option<f64>,
@@ -233,6 +235,7 @@ impl App {
             tick: Instant::now() - Duration::from_secs(5),
             fan: None,
             mode_raw: None,
+            drift: 0,
             status: String::new(),
             batt,
             batt_w: None,
@@ -443,6 +446,26 @@ impl App {
             self.status = status;
         }
         trace("power: mode set again");
+    }
+
+    /// The ASUS service keeps its own fan mode for the charger and for the battery and sets it on
+    /// its own, for example after sleep. Put the chosen one back without asking the user.
+    fn hold_fan_mode(&mut self) {
+        let want = self.cfg.profiles.get(self.cfg.active).map(|p| p.asus_mode);
+        let (Some(now), Some(want)) = (self.mode_raw, want) else { return };
+        if now == want {
+            self.drift = 0;
+            return;
+        }
+        self.drift += 1;
+        // the second reading in a row, not a switch still under way; then every 5 seconds
+        if self.drift == 2 || self.drift % 5 == 0 {
+            let ok = self.atk.as_ref().is_some_and(|a| a.set(atk::DEV_MODE, want));
+            // not forever, the log is a plain file
+            if self.drift <= 60 {
+                trace(&format!("fan mode: {now} instead of {want}, set back: {ok}"));
+            }
+        }
     }
 
     /// The checkbox about games changed: act at once if the energy-saving mode is on.
@@ -846,6 +869,7 @@ impl App {
                 self.reapply();
             }
         }
+        self.hold_fan_mode();
         self.check_game();
         self.track_game();
         let found = self.games.found.lock().ok().and_then(|g| g.clone());
@@ -1181,10 +1205,11 @@ impl App {
                     let back = self.cfg.profiles.get(self.saver_back()).map(|p| p.name.as_str()).unwrap_or("");
                     hint(ui, &format!("Щоб вимкнути, натисни «{}» ще раз: повернеться «{back}» і попередні налаштування.", p.name));
                 }
-                if self.mode_raw.is_some_and(|m| m != p.asus_mode) {
+                // normally put back within two seconds, see hold_fan_mode
+                if self.drift > 15 {
                     wrap(ui, egui::RichText::new(format!(
-                        "Ноутбук зараз у вентиляторному режимі «{}», а не «{}». Натисни «{}» ще раз.",
-                        fan_name(self.mode_raw.unwrap_or(0)), fan_name(p.asus_mode), p.name)).color(WARN));
+                        "Ноутбук не приймає вентиляторний режим «{}» і лишається в «{}». Програма пробує далі.",
+                        fan_name(p.asus_mode), fan_name(self.mode_raw.unwrap_or(0)))).color(WARN));
                 }
             }
 
