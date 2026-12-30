@@ -112,6 +112,15 @@ pub struct Config {
     /// mode to go back to when the energy-saving mode is turned off
     #[serde(default = "normal")]
     pub saver_return: usize,
+    /// turn the energy-saving mode on without the charger, and back when it is plugged in
+    #[serde(default = "yes")]
+    pub auto_saver: bool,
+    /// the energy-saving mode was turned on by the app, not by hand (survives a restart)
+    #[serde(default)]
+    pub saver_auto: bool,
+    /// charger state already handled, so a change made while the app was closed is seen too
+    #[serde(default)]
+    pub last_ac: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -186,6 +195,9 @@ impl Default for Config {
             last_game: None,
             saver: None,
             saver_return: normal(),
+            auto_saver: true,
+            saver_auto: false,
+            last_ac: None,
         }
     }
 }

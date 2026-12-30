@@ -298,6 +298,13 @@ impl App {
                 }
             }
         }
+        // the charger was plugged in or pulled while the app was closed
+        let follow = a.cfg.auto_saver || a.cfg.saver_auto;
+        if !follow || a.cfg.last_ac.is_none() {
+            a.cfg.last_ac = Some(a.ac_was);
+        } else if a.cfg.last_ac != Some(a.ac_was) {
+            a.reapply_at = Some(Instant::now() + Duration::from_secs(3));
+        }
         a.lid_follow();
         // remember which PSR setting was active when Windows started
         let now_min = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 60).unwrap_or(0);
@@ -424,6 +431,62 @@ impl App {
         trace("power: mode set again");
     }
 
+    /// Without the charger: the energy-saving mode. With it again: the mode from before.
+    /// A mode picked by hand stays until the charger changes. True if the mode was switched.
+    fn follow_charger(&mut self) -> bool {
+        let ac = power_status().0;
+        if self.cfg.last_ac.replace(ac) == Some(ac) {
+            return false;
+        }
+        // back to the old mode even if the checkbox was cleared meanwhile
+        let switched = (self.cfg.auto_saver || ac) && self.charger_changed(ac);
+        config::save(&self.cfg);
+        switched
+    }
+
+    fn charger_changed(&mut self, ac: bool) -> bool {
+        let Some(s) = self.saver_mode() else { return false };
+        let to = if ac {
+            // turned on by hand: it stays
+            if !std::mem::take(&mut self.cfg.saver_auto) {
+                return false;
+            }
+            let back = self.saver_back();
+            if self.before_game == Some(s) {
+                // a game is running: change only the mode that comes back after it
+                self.before_game = Some(back);
+                return false;
+            }
+            if self.cfg.active != s {
+                return false;
+            }
+            back
+        } else {
+            if self.game.is_some() {
+                // do not slow a running game down: save energy after it
+                if let Some(b) = self.before_game.filter(|b| *b != s) {
+                    self.cfg.saver_return = b;
+                    self.cfg.saver_auto = true;
+                    self.before_game = Some(s);
+                }
+                return false;
+            }
+            if self.cfg.active == s {
+                return false;
+            }
+            self.cfg.saver_return = self.cfg.active;
+            self.cfg.saver_auto = true;
+            s
+        };
+        self.apply(to);
+        if !is_problem(&self.status) {
+            let what = if ac { "Зарядку під'єднано: повернуто" } else { "Зарядку від'єднано: увімкнено" };
+            self.status = format!("{what} «{}».", self.cfg.profiles[to].name);
+        }
+        trace(if ac { "power: charger on, mode put back" } else { "power: charger off, saver on" });
+        true
+    }
+
     /// Answers of the screen thread.
     fn check_screen(&mut self) {
         for d in self.screen.poll() {
@@ -517,6 +580,7 @@ impl App {
     fn pick(&mut self, i: usize) {
         // a mode picked by hand stays, even after the game closes
         let before = self.before_game.take().unwrap_or(self.cfg.active);
+        self.cfg.saver_auto = false;
         if self.saver_mode() != Some(i) {
             self.apply(i);
         } else if self.cfg.active == i {
@@ -747,7 +811,11 @@ impl App {
         (self.ac_was, self.tick_ms) = (ac, ms);
         if self.measure.is_none() && self.reapply_at.is_some_and(|t| Instant::now() >= t) {
             self.reapply_at = None;
-            self.reapply();
+            if self.follow_charger() {
+                self.apply_battery();
+            } else {
+                self.reapply();
+            }
         }
         self.check_game();
         self.track_game();
@@ -1077,6 +1145,15 @@ impl App {
                     self.before_game = None;
                 }
                 config::save(&self.cfg);
+            }
+            if let Some(s) = self.saver_mode() {
+                let name = self.cfg.profiles[s].name.clone();
+                let cs = ui.checkbox(&mut self.cfg.auto_saver, format!("Вмикати «{name}» без зарядки")).on_hover_text(
+                    "Від'єднаєш зарядку, і за кілька секунд увімкнеться цей режим; під'єднаєш, і повернеться попередній. Під час гри режим не змінюється, лише після неї. Якщо обереш режим сам, він лишиться до наступної зміни зарядки. Працює, поки програма відкрита, хоч і згорнута в трей."
+                );
+                if cs.changed() {
+                    config::save(&self.cfg);
+                }
             }
             let ka = ui.checkbox(&mut self.cfg.keep_awake, "Не вимикати екран").on_hover_text(
                 "Поки увімкнено, екран не гасне і ноутбук сам не засинає. Працює, поки програма відкрита, хоч і згорнута в трей."
