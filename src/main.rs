@@ -349,6 +349,8 @@ impl App {
         if self.measure.is_some() {
             self.stop_measure(false);
         }
+        // before anything changes; while the screen is blacked out, what it had before that
+        let had = self.cfg.dim_saved.or_else(|| saver::chosen_brightness(power_status().0)).filter(|v| *v > 0);
         // the mode sets its own brightness: wake first, so the two do not mix
         if self.blackout.dark() {
             self.unblack();
@@ -360,7 +362,7 @@ impl App {
         if saver {
             let old = self.cfg.saver.take().unwrap_or_default();
             // on disk before anything changes, so it can be put back even after a crash
-            self.cfg.saver = Some(if first { saver::snapshot(old) } else { saver::charger_limits(old) });
+            self.cfg.saver = Some(if first { saver::snapshot(old, had) } else { saver::charger_limits(old) });
             self.cfg.active = i;
             config::save(&self.cfg);
         } else if let Some(mut b) = self.cfg.saver.take() {
@@ -369,14 +371,19 @@ impl App {
             bad = saver::restore(&mut b);
             if let Some(v) = b.brightness.filter(|_| light) {
                 // cleared when the screen thread reports it is done
+                trace(&format!("brightness: back to {v}"));
                 self.screen.send(saver::Job::Restore(v));
             }
             self.cfg.saver = (b != Default::default()).then_some(b);
         }
         self.cfg.active = i;
         if first && light {
-            let known = self.cfg.saver.as_ref().is_some_and(|b| b.brightness.is_some());
-            self.screen.send(if known { saver::Job::Dim } else { saver::Job::Read });
+            let kept = self.cfg.saver.as_ref().and_then(|b| b.brightness);
+            trace(&format!("brightness: {kept:?} is kept while saving energy"));
+            // not known what to put back later: the screen is left alone
+            if kept.is_some() {
+                self.screen.send(saver::Job::Dim);
+            }
         }
         let asus = self.atk.as_ref().map(|a| a.set(atk::DEV_MODE, p.asus_mode)).unwrap_or(false);
         let win = if saver {
@@ -593,17 +600,6 @@ impl App {
         for d in self.screen.poll() {
             let on = self.saver_on();
             let ok = match d {
-                saver::Done::Was(Some(v)) if on => {
-                    // on disk before the screen is dimmed
-                    if let Some(b) = self.cfg.saver.as_mut() {
-                        b.brightness.get_or_insert(v);
-                    }
-                    config::save(&self.cfg);
-                    self.screen.send(saver::Job::Dim);
-                    true
-                }
-                // not known what to put back later, so the screen is left alone
-                saver::Done::Was(v) => v.is_some() || !on,
                 saver::Done::Dimmed(ok) => ok || !on,
                 saver::Done::Restored(true) if !on => {
                     if let Some(mut b) = self.cfg.saver.take() {
@@ -614,18 +610,6 @@ impl App {
                     true
                 }
                 saver::Done::Restored(ok) => ok || on,
-                // woken before the answer came: the screen is left alone
-                saver::Done::BlackWas(_) if !self.blackout.dark() => true,
-                saver::Done::BlackWas(Some(v)) => {
-                    // on disk before the screen goes dark; 0 does not replace a value not yet put back
-                    if v > 0 || self.cfg.dim_saved.is_none() {
-                        self.cfg.dim_saved = Some(v);
-                        config::save(&self.cfg);
-                    }
-                    self.screen.send(saver::Job::Black);
-                    true
-                }
-                saver::Done::BlackWas(None) => false,
                 saver::Done::Blacked(ok) => ok,
                 saver::Done::Unblacked(ok) => {
                     if ok && !self.blackout.dark() {
@@ -645,7 +629,15 @@ impl App {
         match self.blackout.tick(self.cfg.screen_off && Instant::now() >= self.blackout_after) {
             Some(blackout::Change::Dark) => {
                 trace("blackout: on");
-                self.screen.send(saver::Job::BlackRead);
+                // on disk before the screen goes dark; 0 does not replace a value not yet put back
+                match saver::chosen_brightness(power_status().0) {
+                    Some(v) if v > 0 || self.cfg.dim_saved.is_none() => self.cfg.dim_saved = Some(v),
+                    _ => {}
+                }
+                config::save(&self.cfg);
+                if self.cfg.dim_saved.is_some() {
+                    self.screen.send(saver::Job::Black);
+                }
             }
             Some(blackout::Change::Woke) => self.unblack(),
             None => {}

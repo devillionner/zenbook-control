@@ -4,7 +4,8 @@ use crate::config::SaverBefore;
 use crate::plan::{BOOST, PROC_MAX, PROC_MAX_P, SUB_PROC, pc};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::Duration;
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::System::Power::{PowerGetActiveScheme, PowerReadACValueIndex, PowerReadDCValueIndex};
 use windows::core::GUID;
@@ -16,6 +17,8 @@ const SAVER_LEVEL: &str = "e69653ca-cf7f-4f05-aa73-cb833fa90ad4";
 /// power mode "best power efficiency" (overlay_scheme_min in powercfg)
 const EFFICIENT: &str = "961cc777-2547-4f9d-8174-7d86181b8a7a";
 const SCREEN: u32 = 30;
+const SUB_VIDEO: &str = "7516b95f-f776-4464-8c53-06167f40cc99";
+const LEVEL: &str = "aded5e82-b909-4619-9949-f5d71dac0bcb";
 /// Highest core limit this mode allows, percent.
 pub const CPU_TOP: u32 = 60;
 
@@ -138,24 +141,43 @@ pub fn set_brightness(v: u32) -> bool {
     .is_some()
 }
 
-/// Brightness goes through PowerShell, which takes up to a second or more, so it is done
-/// on its own thread, one job after another.
+/// Windows keeps a brightness for the charger and one for the battery. Setting it on the screen
+/// changes both, but only when the screen really changes, so they are written here as well.
+fn set_both(v: u32) -> bool {
+    let v = v.min(100);
+    write_ac(SUB_VIDEO, LEVEL, v);
+    write_dc(SUB_VIDEO, LEVEL, v);
+    set_brightness(v)
+}
+
+/// Brightness the user has set, read from the active power plan. Quick, unlike `brightness`, so it
+/// can be read before a mode changes anything: with the energy saver on, Windows dims the screen itself.
+pub fn chosen_brightness(ac: bool) -> Option<u32> {
+    let (plan, sub, setting) = (guid(&active_plan()?)?, guid(SUB_VIDEO)?, guid(LEVEL)?);
+    let mut v = 0u32;
+    let ok = unsafe {
+        if ac {
+            PowerReadACValueIndex(None, Some(&plan), Some(&sub), Some(&setting), &mut v).is_ok()
+        } else {
+            PowerReadDCValueIndex(None, Some(&plan), Some(&sub), Some(&setting), &mut v) == 0
+        }
+    };
+    (ok && v <= 100).then_some(v)
+}
+
+/// Setting the brightness goes through PowerShell, which takes up to a second or more, so it is
+/// done on its own thread, one job after another.
 pub enum Job {
-    /// read the brightness before the mode dims the screen
-    Read,
     Dim,
     Restore(u32),
-    /// the same three for the blackout: read, set to 0, put back
-    BlackRead,
+    /// the same for the blackout: set to 0, put back
     Black,
     Unblack(u32),
 }
 
 pub enum Done {
-    Was(Option<u32>),
     Dimmed(bool),
     Restored(bool),
-    BlackWas(Option<u32>),
     Blacked(bool),
     Unblacked(bool),
 }
@@ -170,14 +192,35 @@ impl Screen {
         let (jobs, rx) = channel();
         let (tx, done) = channel();
         std::thread::spawn(move || {
-            while let Ok(job) = rx.recv() {
+            // brightness just put back: Windows may still change it while the energy saver turns off
+            let mut check: Option<(u32, u32)> = None;
+            loop {
+                let job = match check {
+                    None => rx.recv().ok(),
+                    Some((v, left)) => match rx.recv_timeout(Duration::from_millis(2500)) {
+                        Ok(j) => Some(j),
+                        Err(RecvTimeoutError::Disconnected) => None,
+                        Err(RecvTimeoutError::Timeout) => {
+                            let now = brightness();
+                            if now.is_some_and(|n| n != v) {
+                                crate::trace(&format!("brightness: {now:?} instead of {v}, set again"));
+                                set_brightness(v);
+                            }
+                            check = (left > 1).then_some((v, left - 1));
+                            continue;
+                        }
+                    },
+                };
+                let Some(job) = job else { break };
+                check = match job {
+                    Job::Restore(v) | Job::Unblack(v) => Some((v, 2)),
+                    _ => None,
+                };
                 let r = match job {
-                    Job::Read => Done::Was(brightness()),
-                    Job::Dim => Done::Dimmed(set_brightness(SCREEN)),
-                    Job::Restore(v) => Done::Restored(set_brightness(v)),
-                    Job::BlackRead => Done::BlackWas(brightness()),
+                    Job::Dim => Done::Dimmed(set_both(SCREEN)),
+                    Job::Restore(v) => Done::Restored(set_both(v)),
                     Job::Black => Done::Blacked(set_brightness(0)),
-                    Job::Unblack(v) => Done::Unblacked(set_brightness(v)),
+                    Job::Unblack(v) => Done::Unblacked(set_both(v)),
                 };
                 if tx.send(r).is_err() {
                     break;
@@ -197,8 +240,8 @@ impl Screen {
 }
 
 /// What is set now, to put back when the mode is turned off. What `old` still holds was not
-/// put back last time, so it wins. Brightness is read separately, see `Screen`.
-pub fn snapshot(old: SaverBefore) -> SaverBefore {
+/// put back last time, so it wins. `light`: the brightness the user had.
+pub fn snapshot(old: SaverBefore, light: Option<u32>) -> SaverBefore {
     let (mode_ac, mode_dc) = power_modes();
     charger_limits(SaverBefore {
         plan: old.plan.or_else(active_plan),
@@ -208,6 +251,7 @@ pub fn snapshot(old: SaverBefore) -> SaverBefore {
         cpu_max: old.cpu_max.or_else(|| read_dc(SUB_PROC, PROC_MAX)),
         cpu_max_p: old.cpu_max_p.or_else(|| read_dc(SUB_PROC, PROC_MAX_P)),
         boost: old.boost.or_else(|| read_dc(SUB_PROC, BOOST)),
+        brightness: old.brightness.or(light),
         ..old
     })
 }
