@@ -24,7 +24,7 @@ fn note(name: &str) -> &'static str {
 }
 
 /// What a mode does, in the same rows for each, from the values it really has now.
-/// `windows`: power plan and power mode that stay in all modes but the energy-saving one.
+/// `windows`: power plan and power mode that are kept where the mode does not set its own.
 fn about(p: &config::Profile, windows: &(String, String)) -> Vec<(&'static str, String)> {
     let what = match p.name.as_str() {
         "Тихий" => "навчання, фільми, браузер",
@@ -39,7 +39,11 @@ fn about(p: &config::Profile, windows: &(String, String)) -> Vec<(&'static str, 
     let (plan, mode, light) = if p.name == config::SAVER {
         ("ставить Balanced".into(), "ставить Best power efficiency".into(), "ставить 30%")
     } else {
-        (format!("не змінює ({})", windows.0), format!("не змінює ({})", windows.1), "не змінює")
+        let mode = match saver::on_battery(&p.name) {
+            Some(m) => format!("від батареї {}", saver::windows_name(m)),
+            None => format!("не змінює ({})", windows.1),
+        };
+        (format!("не змінює ({})", windows.0), mode, "не змінює")
     };
     vec![
         ("Для чого", what.into()),

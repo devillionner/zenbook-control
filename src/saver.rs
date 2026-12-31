@@ -29,6 +29,17 @@ unsafe extern "system" {
     fn PowerSetUserConfiguredDCPowerMode(mode: *const GUID) -> u32;
 }
 
+/// Power mode of Windows on battery for the modes other than the energy-saving one.
+/// None: a mode the program does not know, its power mode is left alone.
+pub fn on_battery(profile: &str) -> Option<&'static str> {
+    match profile {
+        "Тихий" => Some(EFFICIENT),
+        "Звичайний" | "Гра" => Some("00000000-0000-0000-0000-000000000000"),
+        "Максимум" => Some("ded574b5-45a0-4f42-8737-46345c09c238"),
+        _ => None,
+    }
+}
+
 /// Name of a power plan or a power mode as Windows itself shows it.
 pub fn windows_name(id: &str) -> &'static str {
     match id.to_ascii_lowercase().as_str() {
@@ -57,6 +68,10 @@ pub fn active_plan() -> Option<String> {
         let _ = LocalFree(Some(HLOCAL(p as *mut _)));
         Some(format!("{g:?}"))
     }
+}
+
+pub fn balanced() -> bool {
+    active_plan().is_some_and(|p| p.eq_ignore_ascii_case(BALANCED))
 }
 
 /// Battery value of a setting in the Balanced plan.
@@ -91,7 +106,7 @@ pub fn power_modes() -> (Option<String>, Option<String>) {
 }
 
 /// Set the power mode for the charger and the battery; None leaves it as it is.
-fn set_power_modes(ac: Option<&str>, dc: Option<&str>) -> bool {
+pub fn set_power_modes(ac: Option<&str>, dc: Option<&str>) -> bool {
     let mut ok = true;
     if let Some(g) = ac.and_then(guid) {
         ok &= unsafe { PowerSetUserConfiguredACPowerMode(&g) } == 0;

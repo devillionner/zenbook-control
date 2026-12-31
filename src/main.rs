@@ -383,7 +383,13 @@ impl App {
             bad = saver::enable(p.cpu_max, p.boost);
             true
         } else {
-            plan::apply(p.cpu_max, p.boost)
+            let ok = plan::apply(p.cpu_max, p.boost);
+            // after the plan, and only in Balanced: the others have no power modes.
+            // On the charger Windows keeps the power mode the user chose.
+            if saver::balanced() && !saver::set_power_modes(None, saver::on_battery(&p.name)) {
+                bad.push("режим живлення Windows");
+            }
+            ok
         };
         config::save(&self.cfg);
         // the mode may have switched the power plan
