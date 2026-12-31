@@ -29,28 +29,27 @@ unsafe extern "system" {
     fn PowerSetUserConfiguredDCPowerMode(mode: *const GUID) -> u32;
 }
 
-/// Power mode of Windows on battery for the modes other than the energy-saving one.
-/// None: a mode the program does not know, its power mode is left alone.
-pub fn on_battery(profile: &str) -> Option<&'static str> {
+const NORMAL: &str = "00000000-0000-0000-0000-000000000000";
+const FAST: &str = "ded574b5-45a0-4f42-8737-46345c09c238";
+
+/// Power mode of Windows for a mode of the program: on the charger and on battery. Windows itself
+/// switches between the two. None: a mode the program does not know, nothing is changed.
+pub fn modes_of(profile: &str) -> Option<(&'static str, &'static str)> {
     match profile {
-        "Тихий" => Some(EFFICIENT),
-        "Звичайний" | "Гра" => Some("00000000-0000-0000-0000-000000000000"),
-        "Максимум" => Some("ded574b5-45a0-4f42-8737-46345c09c238"),
+        crate::config::SAVER => Some((EFFICIENT, EFFICIENT)),
+        "Тихий" => Some((NORMAL, EFFICIENT)),
+        "Звичайний" | "Гра" => Some((FAST, NORMAL)),
+        "Максимум" => Some((FAST, FAST)),
         _ => None,
     }
 }
 
-/// Name of a power plan or a power mode as Windows itself shows it.
+/// Name of a power mode as Windows itself shows it.
 pub fn windows_name(id: &str) -> &'static str {
-    match id.to_ascii_lowercase().as_str() {
-        BALANCED | "00000000-0000-0000-0000-000000000000" => "Balanced",
+    match id {
         EFFICIENT => "Best power efficiency",
-        "3af9b8d9-7c97-431d-ad78-34a8bfea439f" => "Better performance",
-        "ded574b5-45a0-4f42-8737-46345c09c238" => "Best performance",
-        "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c" => "High performance",
-        "a1841308-3541-4fab-bc81-f71556f20b4a" => "Power saver",
-        "e9a42b02-d5df-448d-aa00-03f14749eb61" => "Ultimate performance",
-        _ => "свій",
+        FAST => "Best performance",
+        _ => "Balanced",
     }
 }
 
@@ -70,8 +69,9 @@ pub fn active_plan() -> Option<String> {
     }
 }
 
-pub fn balanced() -> bool {
-    active_plan().is_some_and(|p| p.eq_ignore_ascii_case(BALANCED))
+/// The power modes exist only in the Balanced plan, so it has to be the active one.
+pub fn to_balanced() -> bool {
+    active_plan().is_some_and(|p| p.eq_ignore_ascii_case(BALANCED)) || pc(&["/setactive", BALANCED])
 }
 
 /// Battery value of a setting in the Balanced plan.
@@ -98,8 +98,7 @@ fn write_dc(sub: &str, setting: &str, v: u32) -> bool {
     pc(&["/setdcvalueindex", BALANCED, sub, setting, &v.to_string()])
 }
 
-/// Power mode of Windows for the charger and for the battery.
-pub fn power_modes() -> (Option<String>, Option<String>) {
+fn power_modes() -> (Option<String>, Option<String>) {
     let (mut ac, mut dc) = (GUID::zeroed(), GUID::zeroed());
     let (a, d) = unsafe { (PowerGetUserConfiguredACPowerMode(&mut ac), PowerGetUserConfiguredDCPowerMode(&mut dc)) };
     ((a == 0).then(|| format!("{ac:?}")), (d == 0).then(|| format!("{dc:?}")))

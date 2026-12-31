@@ -83,8 +83,6 @@ struct App {
     foot_now: [f64; 3],
     fps: calm::Steady,
     fps_now: Option<f64>,
-    /// power plan and power modes (charger, battery) of Windows, as they are now
-    windows: (Option<String>, Option<String>, Option<String>),
     /// mode and seconds in it, so the fan has settled before its speed is remembered
     settled: (usize, u32),
     /// frames of the running game, from PresentMon
@@ -277,7 +275,6 @@ impl App {
             foot_now: Default::default(),
             fps: Default::default(),
             fps_now: None,
-            windows: Default::default(),
             settled: (0, 0),
             frames: fps::Counter::new(),
             single,
@@ -383,10 +380,13 @@ impl App {
             bad = saver::enable(p.cpu_max, p.boost);
             true
         } else {
+            let modes = saver::modes_of(&p.name);
+            // first the plan, the core limits below go into the active one
+            if modes.is_some() && !saver::to_balanced() {
+                bad.push("план живлення");
+            }
             let ok = plan::apply(p.cpu_max, p.boost);
-            // after the plan, and only in Balanced: the others have no power modes.
-            // On the charger Windows keeps the power mode the user chose.
-            if saver::balanced() && !saver::set_power_modes(None, saver::on_battery(&p.name)) {
+            if !saver::set_power_modes(modes.map(|m| m.0), modes.map(|m| m.1)) {
                 bad.push("режим живлення Windows");
             }
             ok
@@ -824,8 +824,6 @@ impl App {
             let fan = self.fan.unwrap_or(0) as f64;
             // stopped is stopped, not "about 100"
             let fan = if fan < 300.0 { 0.0 } else { self.foot[0].show(fan, 100.0) };
-            let (ac, dc) = saver::power_modes();
-            self.windows = (saver::active_plan(), ac, dc);
             self.fps_now = self.frames.read().map(|f| self.fps.show(f.fps, 1.0));
             self.foot_now = [fan, self.foot[1].show(self.calm.temp_c, 1.0), self.foot[2].show(self.calm.pkg_w, 1.0)];
         }

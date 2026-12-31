@@ -24,8 +24,7 @@ fn note(name: &str) -> &'static str {
 }
 
 /// What a mode does, in the same rows for each, from the values it really has now.
-/// `windows`: power plan and power mode that are kept where the mode does not set its own.
-fn about(p: &config::Profile, windows: &(String, String)) -> Vec<(&'static str, String)> {
+fn about(p: &config::Profile) -> Vec<(&'static str, String)> {
     let what = match p.name.as_str() {
         "Тихий" => "навчання, фільми, браузер",
         "Звичайний" => "щоденна робота",
@@ -36,21 +35,15 @@ fn about(p: &config::Profile, windows: &(String, String)) -> Vec<(&'static str, 
     };
     let fan = if p.fan_seen > 0 { format!("до {} об/хв", p.fan_seen) } else { "ще не виміряно".into() };
     let boost = ["без розгону", "з розгоном", "із сильним розгоном"][p.boost.min(2) as usize];
-    let (plan, mode, light) = if p.name == config::SAVER {
-        ("ставить Balanced".into(), "ставить Best power efficiency".into(), "ставить 30%")
-    } else {
-        let mode = match saver::on_battery(&p.name) {
-            Some(m) => format!("від батареї {}", saver::windows_name(m)),
-            None => format!("не змінює ({})", windows.1),
-        };
-        (format!("не змінює ({})", windows.0), mode, "не змінює")
-    };
+    let (ac, dc) = saver::modes_of(&p.name).map_or(("не змінює", "не змінює"), |m| (saver::windows_name(m.0), saver::windows_name(m.1)));
+    let (back, light) = if p.name == config::SAVER { ("стримує від батареї", "30%") } else { ("не чіпає", "не змінює") };
     vec![
         ("Для чого", what.into()),
         ("Вентилятор", fan),
         ("Ядра", format!("до {}% частоти, {boost}", p.cpu_max)),
-        ("План Windows", plan),
-        ("Режим живлення", mode),
+        ("Від батареї", dc.into()),
+        ("На зарядці", ac.into()),
+        ("Фонові програми", back.into()),
         ("Яскравість", light.into()),
     ]
 }
@@ -182,15 +175,6 @@ impl App {
             _ => None,
         };
         let saver = self.saver_mode();
-        // while the energy-saving mode is on, the others will get back what was before it
-        let kept = c.saver.as_ref().filter(|_| self.saver_on());
-        let pick = |old: Option<&Option<String>>, now: &Option<String>| {
-            old.and_then(|o| o.as_deref()).or(now.as_deref()).map_or("—", saver::windows_name).to_string()
-        };
-        let windows = (
-            pick(kept.map(|k| &k.plan), &self.windows.0),
-            pick(kept.map(|k| if ac { &k.mode_ac } else { &k.mode_dc }), if ac { &self.windows.1 } else { &self.windows.2 }),
-        );
         let mode = |i: usize| {
             let p = &c.profiles[i];
             let mut hint = String::new();
@@ -202,7 +186,7 @@ impl App {
                 name: p.name.clone(),
                 note: note(&p.name),
                 battery: saver == Some(i) || p.name == "Тихий",
-                about: about(p, &windows),
+                about: about(p),
                 hint,
                 fan: p.asus_mode,
                 boost: p.boost,
