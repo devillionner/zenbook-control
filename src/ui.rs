@@ -645,7 +645,11 @@ impl Ui2 {
         let resting = both / 3.35;
         let notes = q.width() >= 420.0 && resting > pad.y * 2.0 + 27.0 + 12.0 + 74.0;
         let mh = if notes { 76.0 } else { 60.0f32.min(resting - pad.y * 2.0 - 27.0 - 8.0).max(40.0) };
-        let list: Vec<usize> = (0..v.modes.len()).filter(|i| v.modes[*i].battery != mains).collect();
+        let mut list: Vec<usize> = (0..v.modes.len()).filter(|i| v.modes[*i].battery != mains).collect();
+        if !mains {
+            // the energy-saving mode is the last in the settings, but the first choice here
+            list.reverse();
+        }
         let n = list.len().max(1) as f32;
         let gap = if notes { 12.0 } else { 8.0 };
         let mw = (q.width() - gap * (n - 1.0)) / n;

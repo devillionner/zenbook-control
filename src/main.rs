@@ -276,6 +276,8 @@ impl App {
         // left dark by a crash or a shutdown during the blackout
         if let Some(v) = a.cfg.dim_saved {
             a.screen.send(saver::Job::Unblack(v));
+            // let the brightness come back first, otherwise the next blackout remembers 0
+            a.blackout_after = Instant::now() + Duration::from_secs(20);
         }
         if a.cfg.apply_on_start {
             a.apply(a.cfg.active);
