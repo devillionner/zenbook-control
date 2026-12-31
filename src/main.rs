@@ -6,6 +6,7 @@ mod atk;
 mod autostart;
 mod battery;
 mod blackout;
+mod calm;
 mod config;
 mod display;
 mod fps;
@@ -73,8 +74,13 @@ struct App {
     boost: Option<f32>,
     /// energy left in the battery, Wh
     stored: Option<f64>,
-    /// watts from the battery, smoothed over a minute, and how many seconds are in it
-    drain: (f64, u32),
+    forecast: calm::Forecast,
+    /// what the window shows: an average, renewed every few seconds
+    calm: sensors::Reading,
+    calm_age: u32,
+    /// fan, temperature and watts in the bottom row
+    foot: [calm::Steady; 3],
+    foot_now: [f64; 3],
     /// frames of the running game, from PresentMon
     frames: fps::Counter,
     single: single::Single,
@@ -258,7 +264,11 @@ impl App {
             win: ui::Ui2::new(),
             boost: sound::gain_db(),
             stored: None,
-            drain: (0.0, 0),
+            forecast: Default::default(),
+            calm: Default::default(),
+            calm_age: 0,
+            foot: Default::default(),
+            foot_now: Default::default(),
             frames: fps::Counter::new(),
             single,
             screen: saver::Screen::start(),
@@ -787,12 +797,18 @@ impl App {
         let st = self.batt.as_ref().and_then(|b| b.status());
         self.batt_w = st.and_then(|s| s.1);
         self.stored = st.and_then(|s| s.2);
-        match self.batt_w.filter(|w| *w > 0.2 && !power_status().0) {
-            Some(w) => {
-                let n = (self.drain.1 + 1).min(60);
-                self.drain = (self.drain.0 + (w - self.drain.0) / n as f64, n);
-            }
-            None => self.drain = (0.0, 0),
+        match (self.batt_w.filter(|w| *w > 0.2 && !power_status().0), self.stored) {
+            (Some(w), Some(left)) => self.forecast.add(w, left),
+            _ => self.forecast.reset(),
+        }
+        self.calm_age += 1;
+        if self.calm_age >= 3 || self.hist.len() < 3 {
+            self.calm_age = 0;
+            self.calm = self.recent(5);
+            let fan = self.fan.unwrap_or(0) as f64;
+            // stopped is stopped, not "about 100"
+            let fan = if fan < 300.0 { 0.0 } else { self.foot[0].show(fan, 100.0) };
+            self.foot_now = [fan, self.foot[1].show(self.calm.temp_c, 1.0), self.foot[2].show(self.calm.pkg_w, 1.0)];
         }
         if !self.hidden {
             self.boost = sound::gain_db();
@@ -980,11 +996,13 @@ impl App {
         if n == 0 {
             return self.last;
         }
-        let mut r = sensors::Reading::default();
+        // what is not averaged below is the newest value
+        let mut r = sensors::Reading { pkg_w: 0.0, cpu_w: 0.0, gpu_w: 0.0, temp_c: 0.0, gpu_util: 0.0, cpu_util: 0.0, core_max: 0.0, ..self.last };
         for x in self.hist.iter().rev().take(n) {
             r.pkg_w += x.pkg_w / n as f64;
             r.cpu_w += x.cpu_w / n as f64;
             r.gpu_w += x.gpu_w / n as f64;
+            r.temp_c += x.temp_c / n as f64;
             r.gpu_util += x.gpu_util / n as f64;
             r.cpu_util += x.cpu_util / n as f64;
             r.core_max += x.core_max / n as f64;

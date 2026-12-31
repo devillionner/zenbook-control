@@ -140,9 +140,8 @@ impl App {
         let (toast, problem) = self.news();
         let (ac, percent) = power_status();
         let c = &self.cfg;
-        let r = self.last;
-        // eight seconds are enough for a first guess, then it settles over a minute
-        let left = self.stored.filter(|_| !ac && self.drain.1 >= 8).map(|wh| wh / self.drain.0.max(0.5));
+        let r = self.calm;
+        let forecast = self.forecast.get().filter(|_| !ac);
         let to_limit = match (self.stored, self.batt_w) {
             (Some(wh), Some(w)) if w < -0.3 && percent > 0 && percent <= 100 => {
                 let full = wh / percent as f64 * 100.0;
@@ -208,8 +207,10 @@ impl App {
         View {
             ac,
             percent,
-            left,
-            battery_w: if ac { self.batt_w } else { Some(self.drain.0).filter(|w| *w > 0.0) },
+            left: forecast.map(|f| f.0),
+            battery_w: if ac { self.batt_w } else { forecast.map(|f| f.1) },
+            counting: self.forecast.counting(),
+            foot: self.foot_now,
             to_limit,
             limit: c.battery_limit,
             fan: self.fan,

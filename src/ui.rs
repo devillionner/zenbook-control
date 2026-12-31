@@ -58,6 +58,10 @@ pub struct View {
     pub left: Option<f64>,
     /// watts out of the battery, negative while it charges
     pub battery_w: Option<f64>,
+    /// the time left is not known yet, but will be in some seconds
+    pub counting: bool,
+    /// fan, temperature and watts for the bottom row, already rounded
+    pub foot: [f64; 3],
     /// minutes until the charge limit
     pub to_limit: Option<f64>,
     pub limit: u32,
@@ -148,9 +152,7 @@ pub struct Ui2 {
     sel: Vec<f32>,
     from: Vec<Vec2>,
     chip: f32,
-    temp: f32,
     rpm: f32,
-    left: f32,
     say: f32,
     said: String,
     turn: f32,
@@ -416,7 +418,7 @@ impl Ui2 {
     pub fn new() -> Self {
         Ui2 {
             page: Page::Main, drawn: Page::Stats, slide: 0.0, pal: None, pal_to: None, lit: -1.0, sel: vec![], from: vec![],
-            chip: 0.0, temp: 0.0, rpm: 0.0, left: 0.0, say: 0.0, said: String::new(), turn: 0.0, wave: 0.0, limit_drag: None,
+            chip: 0.0, rpm: 0.0, say: 0.0, said: String::new(), turn: 0.0, wave: 0.0, limit_drag: None,
             tune_drag: None, new_game: String::new(), more: false, moved: -10.0, news: false, scroll: None,
         }
     }
@@ -470,8 +472,7 @@ impl Ui2 {
         };
         if self.lit < 0.0 {
             self.lit = v.ac as u8 as f32;
-            (self.chip, self.temp, self.rpm) = (v.chip as f32, v.temp as f32, v.fan.unwrap_or(0) as f32);
-            self.left = v.left.unwrap_or(0.0) as f32;
+            (self.chip, self.rpm) = (v.chip as f32, v.fan.unwrap_or(0) as f32);
         }
         go(&mut self.lit, v.ac as u8 as f32, 0.17, 0.002);
         let mut busy = false;
@@ -486,9 +487,7 @@ impl Ui2 {
             *s = n;
         }
         go(&mut self.chip, v.chip as f32, 0.25, 0.05);
-        go(&mut self.temp, v.temp as f32, 0.5, 0.3);
         go(&mut self.rpm, v.fan.unwrap_or(0) as f32, 0.4, 25.0);
-        go(&mut self.left, v.left.unwrap_or(0.0) as f32, 0.2, 0.008);
         let news = v.toast.is_some();
         if let Some(t) = &v.toast {
             self.said.clone_from(t);
@@ -662,7 +661,7 @@ impl Ui2 {
             let room = both * 2.35 / 3.35 - pad.y * 2.0 - 27.0 - mh - 14.0;
             let liquid = v.shape == 1;
             let big = (room - 34.0 - if liquid { 0.0 } else { 40.0 }).clamp(44.0, 124.0) * 0.98;
-            let (head, sub) = if mains { mains_text(v) } else { battery_text(v, self.left as f64, self.chip as f64) };
+            let (head, sub) = if mains { mains_text(v) } else { battery_text(v) };
             let y = titled.bottom() + (room * 0.03).clamp(0.0, 14.0) + 18.0 * (1.0 - ease(t));
             let f = fit(&hp, &head, bold(big), q.width());
             let r = hp.text(pos2(q.left() - big * 0.02, y - big * 0.06), Align2::LEFT_TOP, head, f, ink);
@@ -718,24 +717,25 @@ impl Ui2 {
         let a = a.shrink(d * 1.5);
         let p = ui.painter();
         p.rect_filled(a, rad(14.0), mix(pal.btn(), pal.hover(), h));
+        let [fan, temp, watts] = v.foot;
         let rpm = match v.fan {
-            Some(0) => "стоїть".into(),
-            Some(_) => format!("{} об/хв", (self.rpm / 50.0).round() as u32 * 50),
             None => "—".to_string(),
+            Some(_) if fan < 1.0 => "стоїть".into(),
+            Some(_) => format!("{fan:.0} об/хв"),
         };
-        let hot = v.temp >= 95.0;
-        let parts = [(rpm, INK), (format!("{:.0} °C", self.temp), if hot { HOT } else { INK }), (format!("{} Вт", num(self.chip as f64)), INK)];
+        let parts = [(rpm, INK), (format!("{temp:.0} °C"), if temp >= 95.0 { HOT } else { INK }), (format!("{watts:.0} Вт"), INK)];
         let size = if small { 14.0 } else { 15.0 };
-        let (icon, gap) = if small { (22.0, 9.0) } else { (26.0, 16.0) };
-        let gs: Vec<_> = parts.iter().map(|(t, c)| p.layout_no_wrap(t.clone(), font(size), *c)).collect();
-        let total = icon + gs.iter().map(|g| g.size().x + gap).sum::<f32>();
-        let mut x = a.center().x - total / 2.0;
+        let icon = if small { 22.0 } else { 26.0 };
+        // every number has a place of its own, so nothing moves when one gets longer
+        let wide = |t: &str| p.layout_no_wrap(t.into(), font(size), INK).size().x;
+        let w = [wide("0000 об/хв"), wide("000 °C"), wide("00 Вт")];
+        let gap = ((a.width() - 16.0 - icon - w.iter().sum::<f32>()) / 3.0).clamp(4.0, 26.0);
+        let mut x = a.center().x - (icon + 3.0 * gap + w.iter().sum::<f32>()) / 2.0;
         fan_icon(p, pos2(x + icon / 2.0, a.center().y), icon / 2.0, self.turn, INK);
-        x += icon + gap;
-        for g in gs {
-            let s = g.size();
-            p.galley(pos2(x, a.center().y - s.y / 2.0), g, INK);
-            x += s.x + gap;
+        x += icon + gap * 0.7;
+        for ((t, c), w) in parts.into_iter().zip(w) {
+            p.text(pos2(x, a.center().y), Align2::LEFT_CENTER, t, font(size), c);
+            x += w + gap;
         }
         focus_ring(ui, &r, a, 14.0, pal.accent());
         if r.clicked() {
@@ -1097,11 +1097,11 @@ impl Ui2 {
     }
 }
 
-fn battery_text(v: &View, left: f64, _chip: f64) -> (String, String) {
+fn battery_text(v: &View) -> (String, String) {
     match (v.left, v.battery_w) {
-        (Some(_), Some(w)) => (hours(left), format!("годин ще протримається, витрата {} Вт", num(w))),
-        (_, Some(w)) if w > 0.2 => (format!("{}%", v.percent), format!("витрата {} Вт, рахую час", num(w))),
-        _ => (format!("{}%", v.percent), "рахую, на скільки вистачить".into()),
+        (Some(h), Some(w)) => (hours(h), format!("годин ще протримається, витрата {w:.0} Вт")),
+        _ if v.counting => (format!("{}%", v.percent), "рахую, на скільки вистачить".into()),
+        _ => (format!("{}%", v.percent), "час роботи невідомий".into()),
     }
 }
 
