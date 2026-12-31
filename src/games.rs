@@ -30,13 +30,17 @@ const SKIP_FILES: [&str; 11] = [
 pub struct Watcher {
     pub extra: Arc<Mutex<Vec<String>>>,
     pub found: Arc<Mutex<Option<String>>>,
+    /// The game whose frames are limited: `found`, or else Roblox. Roblox stays running after its
+    /// window is closed, so it gets no game mode and no report.
+    pub limited: Arc<Mutex<Option<String>>>,
 }
 
 impl Watcher {
     pub fn start(extra: Vec<String>) -> Self {
         let extra = Arc::new(Mutex::new(extra));
         let found = Arc::new(Mutex::new(None));
-        let (e, f) = (extra.clone(), found.clone());
+        let limited = Arc::new(Mutex::new(None));
+        let (e, f, l) = (extra.clone(), found.clone(), limited.clone());
         std::thread::spawn(move || {
             let mut cache: HashMap<u32, Option<String>> = HashMap::new();
             let mut prev: Vec<String> = Vec::new();
@@ -47,13 +51,17 @@ impl Watcher {
                     prev = list.clone();
                 }
                 let g = scan(&list, &mut cache);
+                let (g, roblox) = g.unwrap_or_default();
+                if let Ok(mut s) = l.lock() {
+                    *s = g.clone().or(roblox.then(|| "RobloxPlayerBeta.exe".to_string()));
+                }
                 if let Ok(mut s) = f.lock() {
                     *s = g;
                 }
                 std::thread::sleep(Duration::from_secs(3));
             }
         });
-        Watcher { extra, found }
+        Watcher { extra, found, limited }
     }
 }
 
@@ -90,7 +98,8 @@ fn judge(path: &str, extra: &[String]) -> Option<String> {
     Some(name)
 }
 
-fn scan(extra: &[String], cache: &mut HashMap<u32, Option<String>>) -> Option<String> {
+fn scan(extra: &[String], cache: &mut HashMap<u32, Option<String>>) -> Option<(Option<String>, bool)> {
+    let mut roblox = false;
     let mut seen = Vec::new();
     let mut hit = None;
     unsafe {
@@ -101,6 +110,7 @@ fn scan(extra: &[String], cache: &mut HashMap<u32, Option<String>>) -> Option<St
             let pid = e.th32ProcessID;
             seen.push(pid);
             let exe = wide_to_string(&e.szExeFile);
+            roblox |= exe.eq_ignore_ascii_case("RobloxPlayerBeta.exe");
             let v = cache
                 .entry(pid)
                 .or_insert_with(|| image_path(pid).and_then(|p| judge(&p, extra)).or_else(|| {
@@ -115,7 +125,7 @@ fn scan(extra: &[String], cache: &mut HashMap<u32, Option<String>>) -> Option<St
         let _ = CloseHandle(snap);
     }
     cache.retain(|pid, _| seen.contains(pid));
-    hit
+    Some((hit, roblox))
 }
 
 /// Turn the text the user typed into exe names.

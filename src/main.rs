@@ -41,6 +41,8 @@ struct App {
     mode_raw: Option<u32>,
     /// seconds in a row that the laptop has been in another fan mode than the chosen one
     drift: u32,
+    /// frame limit last given to the graphics driver
+    fps_set: Option<arc::Endurance>,
     status: String,
     batt: Option<battery::Battery>,
     batt_w: Option<f64>,
@@ -204,6 +206,12 @@ fn uptime_ms() -> u64 {
     unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
 }
 
+/// Name of a game as it is kept in the settings: small letters, no .exe.
+fn game_key(name: &str) -> String {
+    let low = name.to_lowercase();
+    low.strip_suffix(".exe").unwrap_or(&low).to_string()
+}
+
 fn power_status() -> (bool, u8) {
     let mut s = SYSTEM_POWER_STATUS::default();
     unsafe {
@@ -236,6 +244,7 @@ impl App {
             fan: None,
             mode_raw: None,
             drift: 0,
+            fps_set: None,
             status: String::new(),
             batt,
             batt_w: None,
@@ -372,11 +381,7 @@ impl App {
         }
         let asus = self.atk.as_ref().map(|a| a.set(atk::DEV_MODE, p.asus_mode)).unwrap_or(false);
         let win = if saver {
-            bad = {
-                // known only when the driver supports it
-                let games = self.cfg.saver_games && self.cfg.saver.as_ref().is_some_and(|b| b.games.is_some());
-                saver::enable(p.cpu_max, p.boost, games)
-            };
+            bad = saver::enable(p.cpu_max, p.boost);
             true
         } else {
             plan::apply(p.cpu_max, p.boost)
@@ -445,6 +450,7 @@ impl App {
         if !is_problem(&self.status) {
             self.status = status;
         }
+        self.fps_set = None;
         trace("power: mode set again");
     }
 
@@ -468,18 +474,73 @@ impl App {
         }
     }
 
-    /// The checkbox about games changed: act at once if the energy-saving mode is on.
-    fn set_saver_games(&mut self) {
-        if self.saver_on() {
-            let before = self.cfg.saver.as_ref().and_then(|b| b.games);
-            let want = if self.cfg.saver_games { Some(arc::MAX_BATTERY) } else { before };
-            let done = before.is_some() && want.is_some_and(arc::set_endurance);
-            self.status = match (done, self.cfg.saver_games) {
-                (false, _) => "Не вдалося змінити кадри в іграх: драйвер Intel цього не підтримує.".into(),
-                (true, true) => "Ігри теж стримуються.".into(),
-                (true, false) => "Ігри більше не стримуються.".into(),
-            };
+    /// Running game as a key of `game_fps`.
+    fn limited_game(&self) -> Option<String> {
+        self.games.limited.lock().ok()?.as_deref().map(game_key)
+    }
+
+    fn fps_level(&self, key: &str) -> i32 {
+        self.cfg.game_fps.get(key).copied().unwrap_or(0)
+    }
+
+    /// Give the driver the limit of the running game, 60 frames without one.
+    fn hold_games(&mut self) {
+        if !self.cfg.battery_games || self.shot.is_some() {
+            return;
         }
+        let game = self.limited_game();
+        let want = arc::on_battery(game.as_deref().map_or(0, |g| self.fps_level(g)));
+        if self.fps_set != Some(want) {
+            self.fps_set = Some(want);
+            let ok = arc::set_endurance(want);
+            trace(&format!("games on battery: {want:?} for {game:?}, set: {ok}"));
+        }
+    }
+
+    /// The running game, the last one and those with their own limit: 60, 40 or 30 on battery.
+    fn draw_game_fps(&mut self, ui: &mut egui::Ui) {
+        let mut names: Vec<String> = self.limited_game().into_iter().collect();
+        names.extend(self.cfg.last_game.as_ref().map(|g| game_key(&g.name)));
+        names.extend(self.cfg.game_fps.keys().cloned());
+        let mut seen = std::collections::HashSet::new();
+        names.retain(|n| seen.insert(n.clone()));
+        let mut pick = None;
+        for n in names.iter().take(6) {
+            let now = self.fps_level(n);
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(22.0);
+                ui.label(if n == "robloxplayerbeta" { "roblox" } else { n.as_str() });
+                for (level, text) in [(0, "60"), (1, "40"), (2, "30")] {
+                    if ui.selectable_label(now == level, text).clicked() && now != level {
+                        pick = Some((n.clone(), level));
+                    }
+                }
+            });
+        }
+        if let Some((n, level)) = pick {
+            if level == 0 {
+                self.cfg.game_fps.remove(&n);
+            } else {
+                self.cfg.game_fps.insert(n, level);
+            }
+            config::save(&self.cfg);
+            self.hold_games();
+            let ac = power_status().0;
+            self.status = format!("Збережено: до {} кадрів від батареї.{}", [60, 40, 30][level as usize], if ac { " Зараз зарядка, тож без обмеження." } else { "" });
+        }
+    }
+
+    /// The checkbox about games changed.
+    fn set_battery_games(&mut self) {
+        let want = if self.cfg.battery_games { arc::on_battery(self.limited_game().map_or(0, |g| self.fps_level(&g))) } else { arc::OFF };
+        self.fps_set = Some(want);
+        let done = arc::set_endurance(want);
+        self.status = match (done, self.cfg.battery_games) {
+            (false, _) => "Не вдалося змінити кадри в іграх: драйвер Intel цього не підтримує.".into(),
+            (true, true) => "Ігри: до 60 кадрів від батареї, без обмеження від зарядки.".into(),
+            (true, false) => "Ігри більше не обмежуються.".into(),
+        };
+        trace(&format!("games on battery: {:?}", arc::endurance()));
         config::save(&self.cfg);
     }
 
@@ -870,6 +931,7 @@ impl App {
             }
         }
         self.hold_fan_mode();
+        self.hold_games();
         self.check_game();
         self.track_game();
         let found = self.games.found.lock().ok().and_then(|g| g.clone());
@@ -1235,14 +1297,14 @@ impl App {
                     config::save(&self.cfg);
                 }
             }
-            if let Some(s) = self.saver_mode() {
-                let name = self.cfg.profiles[s].name.clone();
-                let cg = ui.checkbox(&mut self.cfg.saver_games, format!("У режимі «{name}» стримувати й ігри")).on_hover_text(
-                    "Без цього режим обмежує лише процесор, а відеоядро в грі може брати майже всю потужність. Драйвер Intel (Endurance Gaming) зменшує кількість кадрів, тож ноутбук тихіший і довше працює, але картинка менш плавна. Діє не в усіх іграх."
-                );
-                if cg.changed() {
-                    self.set_saver_games();
-                }
+            let cg = ui.checkbox(&mut self.cfg.battery_games, "Від батареї до 60 кадрів в іграх").on_hover_text(
+                "Екран показує 60 кадрів на секунду, тож зайві лише їдять батарею. Нижче для окремої гри можна вибрати 40 або 30. Діє в усіх режимах, а від зарядки обмеження знімається. Це Intel Endurance Gaming: працює драйвер, не в усіх іграх."
+            );
+            if cg.changed() {
+                self.set_battery_games();
+            }
+            if self.cfg.battery_games {
+                self.draw_game_fps(ui);
             }
             let ka = ui.checkbox(&mut self.cfg.keep_awake, "Не вимикати екран").on_hover_text(
                 "Поки увімкнено, екран не гасне і ноутбук сам не засинає. Працює, поки програма відкрита, хоч і згорнута в трей."

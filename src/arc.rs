@@ -6,9 +6,14 @@ use windows::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::core::{PCSTR, s, w};
 
-/// (0 off, 1 on, 2 only on battery; 0 better performance, 1 balanced, 2 maximum battery)
+/// (0 off, 1 on, 2 auto: only on battery; 0 up to 60 frames, 1 up to 40, 2 up to 30)
 pub type Endurance = (i32, i32);
-pub const MAX_BATTERY: Endurance = (1, 2);
+/// Auto: the driver limits games on battery and lets go with the charger.
+/// `level`: 0 up to 60 frames, 1 up to 40, 2 up to 30.
+pub fn on_battery(level: i32) -> Endurance {
+    (2, level.clamp(0, 2))
+}
+pub const OFF: Endurance = (0, 0);
 
 #[repr(C)]
 #[derive(Default)]

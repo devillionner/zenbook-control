@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -63,8 +64,6 @@ pub struct SaverBefore {
     pub cpu_max_p_ac: Option<u32>,
     pub boost_ac: Option<u32>,
     pub brightness: Option<u32>,
-    /// Endurance Gaming of the Intel graphics driver
-    pub games: Option<crate::arc::Endurance>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -117,9 +116,12 @@ pub struct Config {
     /// turn the energy-saving mode on without the charger, and back when it is plugged in
     #[serde(default)]
     pub auto_saver: bool,
-    /// the energy-saving mode holds back the frame rate of games too
+    /// games run at up to 60 frames a second on battery, in every mode
     #[serde(default = "yes")]
-    pub saver_games: bool,
+    pub battery_games: bool,
+    /// games with their own limit on battery: name without .exe, small letters -> 1 up to 40, 2 up to 30
+    #[serde(default)]
+    pub game_fps: BTreeMap<String, i32>,
     /// the energy-saving mode was turned on by the app, not by hand (survives a restart)
     #[serde(default)]
     pub saver_auto: bool,
@@ -184,7 +186,7 @@ impl Default for Config {
                 p("Звичайний", 0, 100, 1, "Для повсякденної роботи, як було з коробки."),
                 p("Гра", 2, 75, 0, "Для ігор. Обмежує лише ядра процесора: до 75% частоти й без розгону. Увесь чип не обмежено, тож вати, які не взяли ядра, дістаються відеоядру Arc. Вентилятор крутиться активніше."),
                 p("Максимум", 3, 100, 2, "Для важкої роботи процесора на зарядці: архіви, рендер, компіляція. Ядра на 100% з агресивним розгоном. В іграх часто гірше за «Гру», бо ядра забирають вати у відеоядра. Найгучніше."),
-                p(SAVER, 1, 60, 0, "Щоб якнайдовше працювати від батареї. Вмикає план Balanced, найкращу енергоефективність і заощадження заряду Windows, яскравість 30% і тихий вентилятор, а ядра тримає до 60% без розгону і від батареї, і на зарядці. Якщо ввімкнено, драйвер Intel стримує й кадри в іграх. Програм не закриває. Коли вимкнеш або обереш інший режим, попередні налаштування повернуться."),
+                p(SAVER, 1, 60, 0, "Щоб якнайдовше працювати від батареї. Вмикає план Balanced, найкращу енергоефективність і заощадження заряду Windows, яскравість 30% і тихий вентилятор, а ядра тримає до 60% без розгону і від батареї, і на зарядці. Програм не закриває. Коли вимкнеш або обереш інший режим, попередні налаштування повернуться."),
             ],
             active: 1,
             battery_limit: 80,
@@ -204,7 +206,8 @@ impl Default for Config {
             saver: None,
             saver_return: normal(),
             auto_saver: false,
-            saver_games: true,
+            battery_games: true,
+            game_fps: BTreeMap::new(),
             saver_auto: false,
             last_ac: None,
             auto_update: true,
