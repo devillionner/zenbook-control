@@ -23,6 +23,27 @@ fn note(name: &str) -> &'static str {
     }
 }
 
+/// What a mode does, in the same four rows for each, from the values it really has now.
+fn about(p: &config::Profile) -> Vec<(&'static str, String)> {
+    let what = match p.name.as_str() {
+        "Тихий" => "навчання, фільми, браузер",
+        "Звичайний" => "щоденна робота",
+        "Гра" => "ігри, більше ват відеоядру",
+        "Максимум" => "рендер, архіви, компіляція",
+        config::SAVER => "якнайдовше від батареї",
+        _ => p.about.as_str(),
+    };
+    let fan = ["звичайний", "тихий", "жвавий", "повна швидкість"].get(p.asus_mode as usize).copied().unwrap_or("—");
+    let boost = ["без розгону", "з розгоном", "із сильним розгоном"][p.boost.min(2) as usize];
+    let rest = if p.name == config::SAVER { "яскравість 30%, заощадження заряду" } else { "без змін" };
+    vec![
+        ("Для чого", what.into()),
+        ("Вентилятор", fan.into()),
+        ("Ядра", format!("до {}% частоти, {boost}", p.cpu_max)),
+        ("Екран і Windows", rest.into()),
+    ]
+}
+
 fn tip(g: &config::GameReport) -> &'static str {
     let hot = g.throttle_secs as f64 / g.secs.max(1) as f64 >= 0.05;
     if hot && g.mode != "Гра" {
@@ -152,16 +173,17 @@ impl App {
         let saver = self.saver_mode();
         let mode = |i: usize| {
             let p = &c.profiles[i];
-            let mut about = p.about.clone();
+            let mut hint = String::new();
             if saver == Some(i) && self.saver_on() {
                 let back = c.profiles.get(self.saver_back()).map(|p| p.name.as_str()).unwrap_or("");
-                about = format!("Натисни ще раз, щоб вимкнути: повернеться «{back}» і попередні налаштування.");
+                hint = format!("Натисни ще раз, щоб повернути «{back}».");
             }
             Mode {
                 name: p.name.clone(),
                 note: note(&p.name),
                 battery: saver == Some(i) || p.name == "Тихий",
-                about,
+                about: about(p),
+                hint,
                 fan: p.asus_mode,
                 boost: p.boost,
                 cpu: p.cpu_max,

@@ -12,7 +12,10 @@ pub struct Mode {
     pub note: &'static str,
     /// drawn on the battery half
     pub battery: bool,
-    pub about: String,
+    /// the same rows for every mode: what, and its value
+    pub about: Vec<(&'static str, String)>,
+    /// a line under them, only when there is something to add
+    pub hint: String,
     pub fan: u32,
     pub boost: u32,
     pub cpu: u32,
@@ -703,7 +706,24 @@ impl Ui2 {
                 self.from[i] = r.interact_pointer_pos().map_or(vec2(0.5, 0.5), |c| ((c - b.min) / b.size()).clamp(Vec2::ZERO, Vec2::splat(1.0)));
                 out.push(Act::Mode(i));
             }
-            r.on_hover_text(&m.about);
+            r.on_hover_ui(|ui| {
+                ui.set_max_width(400.0);
+                egui::Frame::NONE.inner_margin(6.0).show(ui, |ui| {
+                    ui.label(egui::RichText::new(&m.name).font(bold(16.0)));
+                    ui.add_space(6.0);
+                    egui::Grid::new(("about", i)).num_columns(2).spacing([16.0, 5.0]).show(ui, |ui| {
+                        for (k, v) in &m.about {
+                            ui.label(egui::RichText::new(*k).color(DIM));
+                            ui.label(v);
+                            ui.end_row();
+                        }
+                    });
+                    if !m.hint.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new(&m.hint).color(pal.accent()));
+                    }
+                });
+            });
         }
     }
 
