@@ -224,7 +224,7 @@ impl App {
             ram: (r.ram_used, r.ram_total),
             vram: r.gpu_mem,
             passive: r.passive,
-            fps: self.frames.read().map(|f| f.fps),
+            fps: self.fps_now,
             playing: self.run.is_some(),
             neck: self.neck(),
             chip_hist: self.hist.iter().map(|r| r.pkg_w as f32).collect(),

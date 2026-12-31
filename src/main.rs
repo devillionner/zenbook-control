@@ -81,6 +81,8 @@ struct App {
     /// fan, temperature and watts in the bottom row
     foot: [calm::Steady; 3],
     foot_now: [f64; 3],
+    fps: calm::Steady,
+    fps_now: Option<f64>,
     /// frames of the running game, from PresentMon
     frames: fps::Counter,
     single: single::Single,
@@ -269,6 +271,8 @@ impl App {
             calm_age: 0,
             foot: Default::default(),
             foot_now: Default::default(),
+            fps: Default::default(),
+            fps_now: None,
             frames: fps::Counter::new(),
             single,
             screen: saver::Screen::start(),
@@ -808,6 +812,7 @@ impl App {
             let fan = self.fan.unwrap_or(0) as f64;
             // stopped is stopped, not "about 100"
             let fan = if fan < 300.0 { 0.0 } else { self.foot[0].show(fan, 100.0) };
+            self.fps_now = self.frames.read().map(|f| self.fps.show(f.fps, 1.0));
             self.foot_now = [fan, self.foot[1].show(self.calm.temp_c, 1.0), self.foot[2].show(self.calm.pkg_w, 1.0)];
         }
         if !self.hidden {
@@ -850,7 +855,9 @@ impl App {
         self.check_game();
         self.track_game();
         let found = self.games.found.lock().ok().and_then(|g| g.clone());
-        self.frames.follow(found.as_deref());
+        // Roblox is counted only while the window is open: it stays running after its window is closed
+        let seen = if self.hidden { found } else { found.or_else(|| self.games.limited.lock().ok().and_then(|g| g.clone())) };
+        self.frames.follow(seen.as_deref());
         if let (Some(f), Some(g)) = (self.frames.read(), self.run.as_mut()) {
             g.fps += f.fps;
             g.fps_n += 1;

@@ -723,14 +723,21 @@ impl Ui2 {
             Some(_) if fan < 1.0 => "стоїть".into(),
             Some(_) => format!("{fan:.0} об/хв"),
         };
-        let parts = [(rpm, INK), (format!("{temp:.0} °C"), if temp >= 95.0 { HOT } else { INK }), (format!("{watts:.0} Вт"), INK)];
+        let mut parts = vec![(rpm, INK), (format!("{temp:.0} °C"), if temp >= 95.0 { HOT } else { INK }), (format!("{watts:.0} Вт"), INK)];
+        if let Some(f) = v.fps {
+            parts.push((format!("{f:.0} FPS"), pal.accent()));
+        }
         let size = if small { 14.0 } else { 15.0 };
         let icon = if small { 22.0 } else { 26.0 };
         // every number has a place of its own, so nothing moves when one gets longer
         let wide = |t: &str| p.layout_no_wrap(t.into(), font(size), INK).size().x;
-        let w = [wide("0000 об/хв"), wide("000 °C"), wide("00 Вт")];
-        let gap = ((a.width() - 16.0 - icon - w.iter().sum::<f32>()) / 3.0).clamp(4.0, 26.0);
-        let mut x = a.center().x - (icon + 3.0 * gap + w.iter().sum::<f32>()) / 2.0;
+        let mut w = vec![wide("0000 об/хв"), wide("00 °C"), wide("00 Вт")];
+        if v.fps.is_some() {
+            w.push(wide("000 FPS"));
+        }
+        let n = w.len() as f32;
+        let gap = ((a.width() - 16.0 - icon - w.iter().sum::<f32>()) / n).clamp(3.0, 26.0);
+        let mut x = a.center().x - (icon + n * gap + w.iter().sum::<f32>()) / 2.0;
         fan_icon(p, pos2(x + icon / 2.0, a.center().y), icon / 2.0, self.turn, INK);
         x += icon + gap * 0.7;
         for ((t, c), w) in parts.into_iter().zip(w) {
