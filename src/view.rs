@@ -23,8 +23,9 @@ fn note(name: &str) -> &'static str {
     }
 }
 
-/// What a mode does, in the same four rows for each, from the values it really has now.
-fn about(p: &config::Profile) -> Vec<(&'static str, String)> {
+/// What a mode does, in the same rows for each, from the values it really has now.
+/// `windows`: power plan and power mode that stay in all modes but the energy-saving one.
+fn about(p: &config::Profile, windows: &(String, String)) -> Vec<(&'static str, String)> {
     let what = match p.name.as_str() {
         "Тихий" => "навчання, фільми, браузер",
         "Звичайний" => "щоденна робота",
@@ -33,14 +34,20 @@ fn about(p: &config::Profile) -> Vec<(&'static str, String)> {
         config::SAVER => "якнайдовше від батареї",
         _ => p.about.as_str(),
     };
-    let fan = ["звичайний", "тихий", "жвавий", "повна швидкість"].get(p.asus_mode as usize).copied().unwrap_or("—");
+    let fan = if p.fan_seen > 0 { format!("до {} об/хв", p.fan_seen) } else { "ще не виміряно".into() };
     let boost = ["без розгону", "з розгоном", "із сильним розгоном"][p.boost.min(2) as usize];
-    let rest = if p.name == config::SAVER { "яскравість 30%, заощадження заряду" } else { "без змін" };
+    let (plan, mode, light) = if p.name == config::SAVER {
+        ("ставить Balanced".into(), "ставить Best power efficiency".into(), "ставить 30%")
+    } else {
+        (format!("не змінює ({})", windows.0), format!("не змінює ({})", windows.1), "не змінює")
+    };
     vec![
         ("Для чого", what.into()),
-        ("Вентилятор", fan.into()),
+        ("Вентилятор", fan),
         ("Ядра", format!("до {}% частоти, {boost}", p.cpu_max)),
-        ("Екран і Windows", rest.into()),
+        ("План Windows", plan),
+        ("Режим живлення", mode),
+        ("Яскравість", light.into()),
     ]
 }
 
@@ -171,6 +178,15 @@ impl App {
             _ => None,
         };
         let saver = self.saver_mode();
+        // while the energy-saving mode is on, the others will get back what was before it
+        let kept = c.saver.as_ref().filter(|_| self.saver_on());
+        let pick = |old: Option<&Option<String>>, now: &Option<String>| {
+            old.and_then(|o| o.as_deref()).or(now.as_deref()).map_or("—", saver::windows_name).to_string()
+        };
+        let windows = (
+            pick(kept.map(|k| &k.plan), &self.windows.0),
+            pick(kept.map(|k| if ac { &k.mode_ac } else { &k.mode_dc }), if ac { &self.windows.1 } else { &self.windows.2 }),
+        );
         let mode = |i: usize| {
             let p = &c.profiles[i];
             let mut hint = String::new();
@@ -182,7 +198,7 @@ impl App {
                 name: p.name.clone(),
                 note: note(&p.name),
                 battery: saver == Some(i) || p.name == "Тихий",
-                about: about(p),
+                about: about(p, &windows),
                 hint,
                 fan: p.asus_mode,
                 boost: p.boost,
@@ -305,14 +321,17 @@ impl App {
             Act::Restart => return self.restart(ctx),
             Act::Tune(i, fan, boost, cpu) => {
                 let Some(p) = self.cfg.profiles.get_mut(i) else { return };
+                if p.asus_mode != fan {
+                    p.fan_seen = 0;
+                }
                 (p.asus_mode, p.boost, p.cpu_max) = (fan, boost, cpu);
                 self.apply(self.cfg.active);
             }
             Act::ForgetPeaks => {
                 for p in self.cfg.profiles.iter_mut() {
-                    (p.peak_seen, p.limit_peak, p.limit_long) = (0.0, None, None);
+                    (p.peak_seen, p.fan_seen, p.limit_peak, p.limit_long) = (0.0, 0, None, None);
                 }
-                self.status = "Побачені вати забуто.".into();
+                self.status = "Побачені вати й оберти забуто.".into();
             }
             Act::PsrReset => self.cfg.psr_stats = Default::default(),
             Act::Hide => {

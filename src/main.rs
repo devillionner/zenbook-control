@@ -83,6 +83,10 @@ struct App {
     foot_now: [f64; 3],
     fps: calm::Steady,
     fps_now: Option<f64>,
+    /// power plan and power modes (charger, battery) of Windows, as they are now
+    windows: (Option<String>, Option<String>, Option<String>),
+    /// mode and seconds in it, so the fan has settled before its speed is remembered
+    settled: (usize, u32),
     /// frames of the running game, from PresentMon
     frames: fps::Counter,
     single: single::Single,
@@ -273,6 +277,8 @@ impl App {
             foot_now: Default::default(),
             fps: Default::default(),
             fps_now: None,
+            windows: Default::default(),
+            settled: (0, 0),
             frames: fps::Counter::new(),
             single,
             screen: saver::Screen::start(),
@@ -812,6 +818,8 @@ impl App {
             let fan = self.fan.unwrap_or(0) as f64;
             // stopped is stopped, not "about 100"
             let fan = if fan < 300.0 { 0.0 } else { self.foot[0].show(fan, 100.0) };
+            let (ac, dc) = saver::power_modes();
+            self.windows = (saver::active_plan(), ac, dc);
             self.fps_now = self.frames.read().map(|f| self.fps.show(f.fps, 1.0));
             self.foot_now = [fan, self.foot[1].show(self.calm.temp_c, 1.0), self.foot[2].show(self.calm.pkg_w, 1.0)];
         }
@@ -824,6 +832,15 @@ impl App {
             // the mode really set in the laptop must match, otherwise the peak belongs to another mode
             if self.mode_raw.is_none_or(|m| m == p.asus_mode) && pkg > p.peak_seen && pkg < 120.0 {
                 p.peak_seen = pkg;
+            }
+        }
+        // the fan needs a while to slow down after a faster mode
+        let same = self.settled.0 == act && self.cfg.profiles.get(act).is_some_and(|p| self.mode_raw == Some(p.asus_mode));
+        self.settled = (act, if same { self.settled.1 + 1 } else { 0 });
+        if let (Some(p), Some(f), true) = (self.cfg.profiles.get_mut(act), self.fan, self.settled.1 >= 30) {
+            // above this it is a wrong reading
+            if f > p.fan_seen && f < 12_000 {
+                p.fan_seen = f;
             }
         }
         if let Some(m) = self.measure.as_mut() {

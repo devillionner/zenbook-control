@@ -29,6 +29,20 @@ unsafe extern "system" {
     fn PowerSetUserConfiguredDCPowerMode(mode: *const GUID) -> u32;
 }
 
+/// Name of a power plan or a power mode as Windows itself shows it.
+pub fn windows_name(id: &str) -> &'static str {
+    match id.to_ascii_lowercase().as_str() {
+        BALANCED | "00000000-0000-0000-0000-000000000000" => "Balanced",
+        EFFICIENT => "Best power efficiency",
+        "3af9b8d9-7c97-431d-ad78-34a8bfea439f" => "Better performance",
+        "ded574b5-45a0-4f42-8737-46345c09c238" => "Best performance",
+        "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c" => "High performance",
+        "a1841308-3541-4fab-bc81-f71556f20b4a" => "Power saver",
+        "e9a42b02-d5df-448d-aa00-03f14749eb61" => "Ultimate performance",
+        _ => "свій",
+    }
+}
+
 pub fn guid(s: &str) -> Option<GUID> {
     GUID::try_from(s).ok()
 }
@@ -69,7 +83,8 @@ fn write_dc(sub: &str, setting: &str, v: u32) -> bool {
     pc(&["/setdcvalueindex", BALANCED, sub, setting, &v.to_string()])
 }
 
-fn power_modes() -> (Option<String>, Option<String>) {
+/// Power mode of Windows for the charger and for the battery.
+pub fn power_modes() -> (Option<String>, Option<String>) {
     let (mut ac, mut dc) = (GUID::zeroed(), GUID::zeroed());
     let (a, d) = unsafe { (PowerGetUserConfiguredACPowerMode(&mut ac), PowerGetUserConfiguredDCPowerMode(&mut dc)) };
     ((a == 0).then(|| format!("{ac:?}")), (d == 0).then(|| format!("{dc:?}")))

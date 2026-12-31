@@ -15,6 +15,9 @@ pub struct Profile {
     /// highest chip power seen while this mode was on, W
     #[serde(default)]
     pub peak_seen: f64,
+    /// highest fan speed seen in this mode, rounds per minute; 0 = not seen yet
+    #[serde(default)]
+    pub fan_seen: u32,
     /// measured with the built-in test: short peak and sustained power, W
     #[serde(default)]
     pub limit_peak: Option<f64>,
@@ -182,6 +185,7 @@ impl Default for Config {
             boost: b,
             about: a.into(),
             peak_seen: 0.0,
+            fan_seen: 0,
             limit_peak: None,
             limit_long: None,
         };

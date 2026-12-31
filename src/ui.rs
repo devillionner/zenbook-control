@@ -707,7 +707,7 @@ impl Ui2 {
                 out.push(Act::Mode(i));
             }
             r.on_hover_ui(|ui| {
-                ui.set_max_width(400.0);
+                ui.set_max_width(460.0);
                 egui::Frame::NONE.inner_margin(6.0).show(ui, |ui| {
                     ui.label(egui::RichText::new(&m.name).font(bold(16.0)));
                     ui.add_space(6.0);
@@ -1103,7 +1103,7 @@ impl Ui2 {
             }
         }
         ui.add_space(10.0);
-        if row_of(ui, pal, "forget", &[("Забути побачені вати", false)], 46.0).is_some() {
+        if row_of(ui, pal, "forget", &[("Забути побачені вати й оберти", false)], 46.0).is_some() {
             out.push(Act::ForgetPeaks);
         }
         if let Some(lines) = &v.psr {
