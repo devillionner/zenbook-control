@@ -231,7 +231,7 @@ impl App {
             percent,
             left: forecast.map(|f| f.0),
             battery_w: if ac { self.batt_w } else { forecast.map(|f| f.1) },
-            counting: self.forecast.counting(),
+            counting: !ac && self.batt.is_some() && forecast.is_none(),
             foot: self.foot_now,
             to_limit,
             limit: c.battery_limit,

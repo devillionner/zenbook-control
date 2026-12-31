@@ -79,11 +79,6 @@ impl Forecast {
     pub fn get(&self) -> Option<(f64, f64)> {
         self.shown.map(|(h, w, _)| (h, w))
     }
-
-    /// Something is already known about the drain, the time not yet.
-    pub fn counting(&self) -> bool {
-        self.long.1 > 0 && self.shown.is_none()
-    }
 }
 
 #[cfg(test)]
