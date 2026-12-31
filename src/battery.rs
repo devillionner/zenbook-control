@@ -92,8 +92,8 @@ impl Battery {
         }
     }
 
-    /// Driver power-state flags (1 on charger, 2 discharging, 4 charging) and watts out of the battery.
-    pub fn status(&self) -> Option<(u32, Option<f64>)> {
+    /// Driver power-state flags (1 on charger, 2 discharging, 4 charging) watts out of the battery, Wh left in it.
+    pub fn status(&self) -> Option<(u32, Option<f64>, Option<f64>)> {
         let ws = WaitStatus { tag: self.tag, ..Default::default() };
         let mut st = Status::default();
         let mut ret = 0u32;
@@ -111,7 +111,9 @@ impl Battery {
             .ok()?;
         }
         let w = if st.rate == i32::MIN { None } else { Some(-(st.rate as f64) / 1000.0) };
-        Some((st.power_state, w))
+        // u32::MAX: not known
+        let left = (st.capacity != u32::MAX && st.capacity > 0).then(|| st.capacity as f64 / 1000.0);
+        Some((st.power_state, w, left))
     }
 }
 

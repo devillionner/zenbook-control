@@ -101,9 +101,14 @@ pub struct Config {
     /// extra game exe names the user added
     #[serde(default)]
     pub game_exes: Vec<String>,
-    /// look: 0 Аврора, 1 Готичний хром, 2 Hyperglass, 3 Чорна OLED
+    /// look of the old window (build-5 and before), kept for going back to it
     #[serde(default)]
     pub theme: usize,
+    /// colours and shape of the window, numbers from theme.rs and ui.rs
+    #[serde(default)]
+    pub palette: usize,
+    #[serde(default)]
+    pub shape: u8,
     /// summary of the last game that ran at least a minute
     #[serde(default)]
     pub last_game: Option<GameReport>,
@@ -202,6 +207,8 @@ impl Default for Config {
             lid_saved: Default::default(),
             game_exes: Vec::new(),
             theme: 0,
+            palette: 0,
+            shape: 0,
             last_game: None,
             saver: None,
             saver_return: normal(),
