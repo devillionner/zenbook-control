@@ -12,6 +12,20 @@ fn comma(x: f64) -> String {
     format!("{x:.1}").replace('.', ",")
 }
 
+/// Name of a game from the name of its file.
+fn nice(file: &str) -> String {
+    let low = file.to_lowercase();
+    let known = [("robloxplayer", "Roblox"), ("civilizationvii", "Civilization VII"), ("civilizationvi", "Civilization VI"), ("civilizationv", "Civilization V"), ("pathofexile", "Path of Exile")];
+    if let Some((_, n)) = known.iter().find(|(k, _)| low.starts_with(k)) {
+        return n.to_string();
+    }
+    // technical endings; the text is cut by letters, not bytes
+    let end = ["_dx1", "-win64", "_win64", "-shipping", "_x64"].iter().filter_map(|t| low.find(t)).min();
+    let short: String = file.chars().take(end.map_or(usize::MAX, |e| low[..e].chars().count())).collect();
+    let mut c = short.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
 fn note(name: &str) -> &'static str {
     match name {
         "Тихий" => "Майже без вентилятора",
@@ -83,7 +97,7 @@ fn report(g: &config::GameReport) -> Report {
         cells.push((dur(g.unplugged_secs), "без зарядки"));
     }
     Report {
-        title: format!("{}, {}, режим «{}», {}", g.name, dur(g.secs), g.mode, g.ended),
+        title: format!("{}, {}, режим «{}», {}", nice(&g.name), dur(g.secs), g.mode, g.ended),
         cells: cells.into_iter().map(|(a, b)| (a, b.to_string())).collect(),
         tip: tip(g).into(),
     }
@@ -91,15 +105,9 @@ fn report(g: &config::GameReport) -> Report {
 
 impl App {
     fn label(&self, key: &str) -> String {
-        if key == "robloxplayerbeta" {
-            return "Roblox".into();
-        }
         // the report keeps the name as the game writes it
-        if let Some(g) = self.cfg.last_game.as_ref().filter(|g| game_key(&g.name) == key) {
-            return g.name.clone();
-        }
-        let mut c = key.chars();
-        c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+        let kept = self.cfg.last_game.as_ref().filter(|g| game_key(&g.name) == key);
+        nice(kept.map_or(key, |g| g.name.as_str()))
     }
 
     fn game_view(&self, key: String) -> Game {
@@ -193,6 +201,7 @@ impl App {
                 cpu: p.cpu_max,
                 cpu_top: cpu_top(&p.name),
                 peak: p.peak_seen,
+                fan_seen: p.fan_seen,
             }
         };
         let modes = (0..c.profiles.len()).map(mode).collect();

@@ -21,6 +21,8 @@ pub struct Mode {
     pub cpu: u32,
     pub cpu_top: u32,
     pub peak: f64,
+    /// highest fan speed seen, rounds per minute
+    pub fan_seen: u32,
 }
 
 #[derive(Clone, Default)]
@@ -144,6 +146,20 @@ pub enum Page {
     Settings,
 }
 
+/// Sections of the settings, each on a screen of its own.
+#[derive(Clone, Copy, PartialEq, Hash, Debug)]
+pub enum Sec {
+    Battery,
+    Games,
+    Modes,
+    /// one mode, from the list in `Modes`
+    Mode(usize),
+    Sleep,
+    Sound,
+    Look,
+    App,
+}
+
 /// What the window remembers between frames; mostly positions of moving things.
 pub struct Ui2 {
     pub page: Page,
@@ -163,7 +179,11 @@ pub struct Ui2 {
     limit_drag: Option<u32>,
     tune_drag: Option<(usize, u32)>,
     new_game: String,
-    more: bool,
+    /// open section of the settings; None is the list of them
+    pub sec: Option<Sec>,
+    /// a new screen of the settings comes in: how far, and from which side
+    enter: f32,
+    side: f32,
     moved: f64,
     news: bool,
     pub scroll: Option<f32>,
@@ -422,13 +442,8 @@ impl Ui2 {
         Ui2 {
             page: Page::Main, drawn: Page::Stats, slide: 0.0, pal: None, pal_to: None, lit: -1.0, sel: vec![], from: vec![],
             chip: 0.0, rpm: 0.0, say: 0.0, said: String::new(), turn: 0.0, wave: 0.0, limit_drag: None,
-            tune_drag: None, new_game: String::new(), more: false, moved: -10.0, news: false, scroll: None,
+            tune_drag: None, new_game: String::new(), sec: None, enter: 1.0, side: 1.0, moved: -10.0, news: false, scroll: None,
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn open_more(&mut self) {
-        self.more = true;
     }
 
     pub fn show(&mut self, ui: &mut Ui, v: &View) -> Vec<Act> {
@@ -458,11 +473,24 @@ impl Ui2 {
             c.painter().rect_filled(at, 0.0, pal.night());
             self.page(&mut c, at, v, &pal, &mut out);
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.page = Page::Main;
+        if ui.input(|i| i.key_pressed(egui::Key::Escape) || i.pointer.button_clicked(egui::PointerButton::Extra1)) {
+            self.back();
         }
         edges(ui, all);
         out
+    }
+
+    fn open(&mut self, sec: Option<Sec>, side: f32) {
+        (self.sec, self.enter, self.side) = (sec, 0.0, side);
+    }
+
+    /// One screen back: a mode, the section, the settings, the main screen.
+    fn back(&mut self) {
+        match (self.page, self.sec) {
+            (Page::Settings, Some(Sec::Mode(_))) => self.open(Some(Sec::Modes), -1.0),
+            (Page::Settings, Some(_)) => self.open(None, -1.0),
+            _ => self.page = Page::Main,
+        }
     }
 
     /// Move everything that moves by one frame, and ask for the next frame only while needed.
@@ -505,6 +533,10 @@ impl Ui2 {
         let s = if to > self.slide { (self.slide + dt / 0.32).min(to) } else { (self.slide - dt / 0.2).max(to) };
         busy |= s != to;
         self.slide = s;
+        if self.enter < 1.0 {
+            self.enter = (self.enter + dt / 0.22).min(1.0);
+            busy = true;
+        }
         // colours
         let want = Pal::new(v.theme, v.ac);
         let mut pal = self.pal.unwrap_or(want);
@@ -771,6 +803,7 @@ impl Ui2 {
         let b = q.with_min_x(q.right() - sw);
         if button(ui, b, Id::unique("settings"), pal, "Налаштування", false, size).clicked() {
             (self.page, self.drawn) = (Page::Settings, Page::Settings);
+            (self.sec, self.enter) = (None, 1.0);
         }
     }
 
@@ -779,6 +812,12 @@ impl Ui2 {
         let x = rect.center().x - w / 2.0;
         let pad = (w * 0.05).clamp(18.0, 36.0);
         let stats = self.drawn == Page::Stats;
+        let title = match self.sec.filter(|_| !stats) {
+            _ if stats => "Показники",
+            None => "Налаштування",
+            Some(Sec::Mode(i)) => v.modes.get(i).map_or("", |m| m.name.as_str()),
+            Some(s) => sec_name(s),
+        };
         let b = Rect::from_min_size(pos2(x + pad - 12.0, rect.top() + 9.0), vec2(46.0, 46.0));
         let r = named(ui.interact(b, Id::unique("back"), Sense::click()), "Назад");
         let (h, _) = feel(ui, &r);
@@ -786,18 +825,20 @@ impl Ui2 {
         chevron(ui.painter(), b.center(), stats, INK);
         focus_ring(ui, &r, b, 14.0, pal.accent());
         if r.clicked() {
-            self.page = Page::Main;
+            self.back();
         }
-        ui.painter().text(pos2(b.right() + 8.0, b.center().y), Align2::LEFT_CENTER, if stats { "Показники" } else { "Налаштування" }, bold(22.0), INK);
+        ui.painter().text(pos2(b.right() + 8.0, b.center().y), Align2::LEFT_CENTER, title, bold(22.0), INK);
         let area = rect.with_min_y(rect.top() + 64.0);
-        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(("scroll", stats)));
+        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(("scroll", stats, self.sec)));
+        let come = if stats { 1.0 } else { ease(self.enter) };
+        c.set_opacity(come);
         let mut sa = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if let Some(y) = self.scroll {
             sa = sa.vertical_scroll_offset(y);
         }
         sa.show(&mut c, |ui| {
             let top = ui.max_rect().top();
-            let inner = Rect::from_min_size(pos2(x + pad, top + 4.0), vec2(w - 2.0 * pad, 10.0));
+            let inner = Rect::from_min_size(pos2(x + pad + self.side * 36.0 * (1.0 - come), top + 4.0), vec2(w - 2.0 * pad, 10.0));
             let mut c = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
             c.set_width(inner.width());
             if stats {
@@ -920,125 +961,104 @@ impl Ui2 {
     }
 
     fn settings(&mut self, ui: &mut Ui, v: &View, pal: &Pal, out: &mut Vec<Act>) {
-        let w = ui.available_width();
-        let mut set = |ui: &mut Ui, o: Opt, t: &str, n: &str| {
-            if let Some(x) = switch(ui, pal, t, n, v.is(o)) {
-                out.push(Act::Set(o, x));
+        match self.sec {
+            None => self.sections(ui, v, pal),
+            Some(Sec::Battery) => self.set_battery(ui, v, pal, out),
+            Some(Sec::Games) => self.set_games(ui, v, pal, out),
+            Some(Sec::Modes) => self.set_modes(ui, v, pal, out),
+            Some(Sec::Mode(i)) => self.set_mode(ui, i, v, pal, out),
+            Some(Sec::Sleep) => set_sleep(ui, v, pal, out),
+            Some(Sec::Sound) => set_sound(ui, v, pal, out),
+            Some(Sec::Look) => set_look(ui, v, pal, out),
+            Some(Sec::App) => set_app(ui, v, pal, out),
+        }
+    }
+
+    /// The first screen: every section with what is set there now.
+    fn sections(&mut self, ui: &mut Ui, v: &View, pal: &Pal) {
+        let games = if !v.is(Opt::BatteryGames) {
+            "Без обмеження кадрів".into()
+        } else {
+            match v.games.iter().filter(|g| g.level > 0).count() {
+                0 => "Від батареї до 60 кадрів".to_string(),
+                1 => {
+                    let g = v.games.iter().find(|g| g.level > 0).unwrap();
+                    format!("До 60 кадрів, {}: до {}", g.label, [60, 40, 30][g.level.clamp(0, 2) as usize])
+                }
+                n => format!("До 60 кадрів, інакше для {n} ігор"),
             }
         };
-        // no gap above the first title
-        ui.add_space(-26.0);
-        head(ui, "Ігри");
-        set(ui, Opt::BatteryGames, "Від батареї до 60 кадрів", "Екран більше й не показує. Від зарядки без обмеження");
-        if v.is(Opt::BatteryGames) {
-            ui.add_space(12.0);
-            para(ui, if v.games.is_empty() { "Запусти гру, і тут можна буде поставити їй 40 або 30." } else { "Для окремої гри можна менше: довше від батареї й рівніше, якщо кадри скачуть." }, 14.0, DIM);
-            ui.add_space(8.0);
-            for g in &v.games {
-                self.game_row(ui, g, &g.label, pal, out);
+        let modes = match (v.is(Opt::AutoGame), v.is(Opt::AutoSaver)) {
+            (false, false) => "Перемикаєш лише ти".to_string(),
+            (true, false) => format!("Сама вмикає «{}» разом із грою", v.game_mode),
+            (false, true) => "Сама вмикає «Енергозбереження» без зарядки".into(),
+            (true, true) => "Перемикається сама: гра і зарядка".into(),
+        };
+        let mut sleep = vec![if v.is(Opt::KeepAwake) {
+            "Екран не гасне"
+        } else if v.is(Opt::ScreenOff) {
+            "Гасне через 15 хв без засинання"
+        } else {
+            "Як у Windows"
+        }];
+        if v.is(Opt::Lid) {
+            sleep.push("не спить із закритою кришкою");
+        }
+        let shape = ["Половини", "Рівень заряду", "Картки"][v.shape.min(2) as usize];
+        let mut rows = vec![
+            (Sec::Battery, format!("Заряджати до {}%", v.limit)),
+            (Sec::Games, games),
+            (Sec::Modes, modes),
+            (Sec::Sleep, sleep.join(", ")),
+            (Sec::Look, format!("{}, {}", theme::name(v.theme), shape.to_lowercase())),
+        ];
+        if let Some(db) = v.boost_db {
+            rows.push((Sec::Sound, if db > 0.0 { format!("Гучніше на {db:.0} дБ") } else { "Без підсилення".into() }));
+        }
+        rows.push((Sec::App, v.update.trim_end_matches('.').to_string()));
+        for (sec, now) in rows {
+            if entry(ui, pal, Some((sec, v)), sec_name(sec), &now) {
+                self.open(Some(sec), 1.0);
             }
         }
-        head(ui, "Батарея");
-        let (r, _) = ui.allocate_exact_size(vec2(w, 50.0), Sense::hover());
+    }
+
+    fn set_battery(&mut self, ui: &mut Ui, v: &View, pal: &Pal, out: &mut Vec<Act>) {
+        let w = ui.available_width();
+        para(ui, "Заряджати до", 16.0, INK);
+        ui.add_space(6.0);
+        let (r, _) = ui.allocate_exact_size(vec2(w, 60.0), Sense::hover());
         let now = self.limit_drag.unwrap_or(v.limit);
-        ui.painter().text(r.left_center() - vec2(2.0, 0.0), Align2::LEFT_CENTER, format!("{now}%"), bold(38.0), INK);
-        let (x, held, done) = slider(ui, r.with_min_x(r.left() + 118.0), ui.scope_id().with("limit"), pal, "Заряджати до", now, 40, 100);
+        ui.painter().text(r.left_center() - vec2(2.0, 0.0), Align2::LEFT_CENTER, format!("{now}%"), bold(48.0), INK);
+        let (x, held, done) = slider(ui, r.with_min_x(r.left() + 146.0), ui.scope_id().with("limit"), pal, "Заряджати до", now, 40, 100);
         self.limit_drag = held.then_some(x);
         if done && x != v.limit {
             out.push(Act::Limit(x));
         }
-        ui.add_space(6.0);
+        ui.add_space(12.0);
         if let Some(i) = row_of(ui, pal, "limits", &[("80% удома", v.limit == 80), ("100% у дорогу", v.limit == 100)], 48.0) {
             out.push(Act::Limit([80, 100][i]));
         }
+        ui.add_space(16.0);
+        para(ui, "Батарея старіє найшвидше, коли довго стоїть повна. Якщо ноутбук майже завжди на зарядці, краще 80%.", 15.0, DIM);
         ui.add_space(10.0);
-        para(ui, "Батарея старіє найшвидше, коли довго стоїть повна.", 14.0, DIM);
+        para(ui, "Ліміт не розряджає батарею, він лише не дає заряджати далі.", 15.0, DIM);
+    }
 
-        let mut set = |ui: &mut Ui, o: Opt, t: &str, n: &str| {
-            if let Some(x) = switch(ui, pal, t, n, v.is(o)) {
-                out.push(Act::Set(o, x));
-            }
-        };
-        head(ui, "Режими");
-        set(ui, Opt::AutoGame, &format!("Вмикати «{}», коли запущено гру", v.game_mode), "Після гри повернеться попередній режим");
-        set(ui, Opt::AutoSaver, "Вмикати «Енергозбереження» без зарядки", if v.is(Opt::AutoSaver) { "Із зарядкою повернеться попередній режим" } else { "Вимкнено: режим вибираєш лише ти" });
-        head(ui, "Екран і сон");
-        set(ui, Opt::KeepAwake, "Не вимикати екран", "");
-        set(ui, Opt::ScreenOff, "Не засинати, а екран гасити через 15 хв", "");
-        set(ui, Opt::Lid, "Не засинати із закритою кришкою", "");
-        if let Some((t, bad)) = &v.lid_note {
-            ui.add_space(8.0);
-            para(ui, t, 14.0, if *bad { WARN } else { DIM });
-        }
-
-        head(ui, "Вигляд");
-        ui.add_space(6.0);
-        let cols = if w >= 520.0 { 4 } else { 3 };
-        let cw = (w - 12.0 * (cols as f32 - 1.0)) / cols as f32;
-        for start in (0..theme::COUNT).step_by(cols) {
-            let (r, _) = ui.allocate_exact_size(vec2(w, 118.0), Sense::hover());
-            for (k, i) in (start..(start + cols).min(theme::COUNT)).enumerate() {
-                let q = Rect::from_min_size(r.min + vec2(k as f32 * (cw + 12.0), 4.0), vec2(cw, 72.0));
-                let s = named(ui.interact(q.with_max_y(r.bottom()), ui.scope_id().with(("theme", i)), Sense::click()), theme::name(i));
-                let (h, _) = feel(ui, &s);
-                let on = ui.ctx().animate_bool_with_time(s.id.with("on"), i == v.theme, 0.18);
-                let (a, b) = theme::sample(i);
-                let p = ui.painter();
-                let mid = q.top() + q.height() * 0.56;
-                p.rect_filled(q.with_max_y(mid), CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 }, a);
-                p.rect_filled(q.with_min_y(mid), CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 }, b);
-                p.rect_stroke(q, rad(14.0), Stroke::new(1.0, alpha(pal.edge(), 0.8 + 0.2 * h)), StrokeKind::Inside);
-                if on > 0.0 {
-                    p.rect_stroke(q.expand(3.0), rad(17.0), Stroke::new(2.5, alpha(pal.accent(), on)), StrokeKind::Inside);
-                }
-                let g = p.layout(theme::name(i).into(), font(15.0), INK, cw);
-                p.galley(pos2(q.left(), q.bottom() + 6.0), g, INK);
-                if s.clicked() {
-                    out.push(Act::Theme(i));
-                }
+    fn set_games(&mut self, ui: &mut Ui, v: &View, pal: &Pal, out: &mut Vec<Act>) {
+        let w = ui.available_width();
+        opt(ui, v, pal, out, Opt::BatteryGames, "Від батареї до 60 кадрів", "Екран більше й не показує. На зарядці без обмеження");
+        if v.is(Opt::BatteryGames) {
+            head(ui, "Для окремої гри");
+            para(ui, if v.games.is_empty() { "Запусти гру, і вона з'явиться тут." } else { "Менше кадрів: довше від батареї й рівніше, якщо скачуть." }, 14.0, DIM);
+            ui.add_space(10.0);
+            for g in &v.games {
+                self.game_row(ui, g, &g.label, pal, out);
             }
         }
-        ui.add_space(6.0);
-        if let Some(i) = row_of(ui, pal, "shape", &[("Половини", v.shape == 0), ("Рівень заряду", v.shape == 1), ("Картки", v.shape == 2)], 48.0) {
-            out.push(Act::Shape(i as u8));
-        }
-
-        if let Some(db) = v.boost_db {
-            head(ui, "Звук");
-            if let Some(x) = switch(ui, pal, "Підсилення гучності динаміків", "Через Dolby, як у MyASUS", v.is(Opt::Sound)) {
-                out.push(Act::Set(Opt::Sound, x));
-            }
-            ui.add_space(12.0);
-            let (r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
-            let t = if db > 0.0 { format!("+{db:.0} дБ") } else { "0 дБ".into() };
-            ui.painter().text(r.left_center() - vec2(2.0, 0.0), Align2::LEFT_CENTER, t, bold(38.0), INK);
-            let k = ui.ctx().animate_value_with_time(ui.scope_id().with("db"), db / 12.0, 0.4);
-            bar(ui.painter(), Rect::from_min_max(pos2(r.left() + 144.0, r.center().y - 7.0), pos2(r.right(), r.center().y + 7.0)), k, pal.track(), pal.accent());
-            // +10 dB sounds about twice as loud
-            let louder = if db >= 9.0 { "приблизно вдвічі" } else if db >= 5.0 { "приблизно в півтора раза" } else { "трохи" };
-            para(ui, &if db > 0.0 { format!("На слух {louder} гучніше.") } else { "Динаміки грають без підсилення.".into() }, 14.0, DIM);
-        }
-
-        let mut set = |ui: &mut Ui, o: Opt, t: &str, n: &str| {
-            if let Some(x) = switch(ui, pal, t, n, v.is(o)) {
-                out.push(Act::Set(o, x));
-            }
-        };
-        head(ui, "Програма");
-        set(ui, Opt::Autostart, "Запускати разом із Windows", "Згорнутою, біля годинника");
-        set(ui, Opt::ApplyOnStart, "Повертати останній режим після запуску", "");
-        set(ui, Opt::AutoUpdate, "Оновлюватися під час запуску", "");
-        ui.add_space(12.0);
-        para(ui, &v.update, 14.0, DIM);
-        ui.add_space(8.0);
-        let t = if v.update_ready { "Перезапустити зараз" } else if v.updating { "Зачекай…" } else { "Перевірити оновлення" };
-        if row_of(ui, pal, "update", &[(t, v.update_ready)], 52.0).is_some() && !v.updating {
-            out.push(if v.update_ready { Act::Restart } else { Act::Update });
-        }
-
-        head(ui, "Ігри, яких програма не впізнає");
-        para(ui, "Назва файлу гри з Диспетчера завдань, вкладка «Подробиці».", 14.0, DIM);
-        ui.add_space(8.0);
+        head(ui, "Програма не впізнає гру?");
+        para(ui, "Додай назву її файлу: Диспетчер завдань, вкладка «Подробиці».", 14.0, DIM);
+        ui.add_space(10.0);
         let (r, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
         let f = r.with_max_x(r.right() - 108.0);
         ui.painter().rect_stroke(f, rad(14.0), Stroke::new(1.5, pal.edge()), StrokeKind::Inside);
@@ -1058,69 +1078,245 @@ impl Ui2 {
                 out.push(Act::DropGame(g.clone()));
             }
         }
+    }
 
-        ui.add_space(30.0);
-        if row_of(ui, pal, "more", &[(if self.more { "Сховати додаткове" } else { "Додаткові налаштування" }, false)], 52.0).is_some() {
-            self.more = !self.more;
-        }
-        if self.more {
-            self.extra(ui, v, pal, out);
+    fn set_modes(&mut self, ui: &mut Ui, v: &View, pal: &Pal, out: &mut Vec<Act>) {
+        opt(ui, v, pal, out, Opt::AutoGame, &format!("Вмикати «{}», коли запущено гру", v.game_mode), "Після гри повернеться попередній режим");
+        opt(ui, v, pal, out, Opt::AutoSaver, "Вмикати «Енергозбереження» без зарядки", "Із зарядкою повернеться попередній режим");
+        head(ui, "Що вмикає кожен режим");
+        ui.add_space(6.0);
+        for (i, m) in v.modes.iter().enumerate() {
+            let now = format!("Вентилятор {}, ядра до {}%", FANS[m.fan.min(3) as usize], m.cpu);
+            if entry(ui, pal, None, &m.name, &now) {
+                self.open(Some(Sec::Mode(i)), 1.0);
+            }
         }
     }
 
-    fn extra(&mut self, ui: &mut Ui, v: &View, pal: &Pal, out: &mut Vec<Act>) {
+    fn set_mode(&mut self, ui: &mut Ui, i: usize, v: &View, pal: &Pal, out: &mut Vec<Act>) {
+        let Some(m) = v.modes.get(i) else { return };
         let w = ui.available_width();
-        head(ui, "Що вмикає кожен режим");
-        para(ui, "Зверху вентилятор, нижче розгін ядер і стеля їхньої частоти. Менша частота: холодніше й більше ват відеоядру.", 14.0, DIM);
-        for (i, m) in v.modes.iter().enumerate() {
-            ui.add_space(18.0);
-            let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
-            let t = ui.painter().text(r.left_center(), Align2::LEFT_CENTER, &m.name, bold(16.0), INK);
-            if m.peak >= 1.0 {
-                line(ui.painter(), r.right_center(), Align2::RIGHT_CENTER, &format!("бачив до {:.0} Вт", m.peak), font(14.0), DIM, w - t.width() - 12.0);
-            }
-            ui.add_space(6.0);
-            let (r, _) = ui.allocate_exact_size(vec2(w, 42.0), Sense::hover());
-            if let Some(f) = segments(ui, r, ui.scope_id().with(("fan", i)), pal, &["звичайний", "тихий", "жвавий", "повний"], m.fan.min(3) as usize, 14.0) {
-                out.push(Act::Tune(i, f as u32, m.boost, m.cpu));
-            }
-            ui.add_space(6.0);
-            let (r, _) = ui.allocate_exact_size(vec2(w, 42.0), Sense::hover());
-            if let Some(b) = segments(ui, r, ui.scope_id().with(("boost", i)), pal, &["без розгону", "розгін", "сильний розгін"], m.boost.min(2) as usize, 14.0) {
-                out.push(Act::Tune(i, m.fan, b as u32, m.cpu));
-            }
-            let (r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
-            let now = self.tune_drag.filter(|d| d.0 == i).map_or(m.cpu, |d| d.1);
-            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, format!("{now}%"), font(16.0), INK);
-            let (x, held, done) = slider(ui, r.with_min_x(r.left() + 60.0), ui.scope_id().with(("cpu", i)), pal, "Частота ядер", now, 20, m.cpu_top);
-            if held {
-                self.tune_drag = Some((i, x));
-            } else if self.tune_drag.is_some_and(|d| d.0 == i) {
-                self.tune_drag = None;
-            }
-            if done && x != m.cpu {
-                out.push(Act::Tune(i, m.fan, m.boost, x));
-            }
-        }
+        let seen = if m.fan_seen > 0 { format!("Режим ASUS. Найбільше, що бачила програма: {} об/хв", m.fan_seen) } else { "Режим ASUS. Оберти програма ще не бачила".into() };
+        para(ui, "Вентилятор", 17.0, INK);
+        para(ui, &seen, 14.0, DIM);
         ui.add_space(10.0);
-        if row_of(ui, pal, "forget", &[("Забути побачені вати й оберти", false)], 46.0).is_some() {
-            out.push(Act::ForgetPeaks);
+        let (r, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
+        if let Some(f) = segments(ui, r, ui.scope_id().with(("fan", i)), pal, &FANS, m.fan.min(3) as usize, 15.0) {
+            out.push(Act::Tune(i, f as u32, m.boost, m.cpu));
         }
-        if let Some(lines) = &v.psr {
-            head(ui, "Екран: Panel Self Refresh");
-            if let Some(x) = switch(ui, pal, "Енергозбереження екрана", "Нерухому картинку екран тримає сам. Курсор після паузи може рушати ривком", v.is(Opt::Psr)) {
-                out.push(Act::Set(Opt::Psr, x));
-            }
+        ui.add_space(26.0);
+        para(ui, "Розгін ядер", 17.0, INK);
+        para(ui, "Коротке прискорення під навантаженням: швидше, але гарячіше", 14.0, DIM);
+        ui.add_space(10.0);
+        let (r, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
+        if let Some(b) = segments(ui, r, ui.scope_id().with(("boost", i)), pal, &["вимкнено", "увімкнено", "сильний"], m.boost.min(2) as usize, 15.0) {
+            out.push(Act::Tune(i, m.fan, b as u32, m.cpu));
+        }
+        ui.add_space(26.0);
+        para(ui, "Найвища частота ядер", 17.0, INK);
+        para(ui, "Менше: холодніше, тихіше й більше ват відеоядру", 14.0, DIM);
+        ui.add_space(6.0);
+        let (r, _) = ui.allocate_exact_size(vec2(w, 52.0), Sense::hover());
+        let now = self.tune_drag.filter(|d| d.0 == i).map_or(m.cpu, |d| d.1);
+        ui.painter().text(r.left_center() - vec2(1.0, 0.0), Align2::LEFT_CENTER, format!("{now}%"), bold(30.0), INK);
+        let (x, held, done) = slider(ui, r.with_min_x(r.left() + 100.0), ui.scope_id().with(("cpu", i)), pal, "Найвища частота ядер", now, 20, m.cpu_top);
+        self.tune_drag = held.then_some((i, x));
+        if done && x != m.cpu {
+            out.push(Act::Tune(i, m.fan, m.boost, x));
+        }
+        if m.peak >= 1.0 || m.fan_seen > 0 {
+            ui.add_space(24.0);
+            para(ui, &format!("Чип у цьому режимі брав до {:.0} Вт.", m.peak), 14.0, DIM);
             ui.add_space(10.0);
-            for l in lines {
-                para(ui, l, 14.0, DIM);
-                ui.add_space(3.0);
-            }
-            ui.add_space(8.0);
-            if row_of(ui, pal, "psr", &[("Почати порівняння заново", false)], 46.0).is_some() {
-                out.push(Act::PsrReset);
+            if row_of(ui, pal, "forget", &[("Забути вати й оберти всіх режимів", false)], 48.0).is_some() {
+                out.push(Act::ForgetPeaks);
             }
         }
+    }
+}
+
+const FANS: [&str; 4] = ["звичайний", "тихий", "жвавий", "повний"];
+
+fn sec_name(s: Sec) -> &'static str {
+    match s {
+        Sec::Battery => "Батарея",
+        Sec::Games => "Ігри",
+        Sec::Modes | Sec::Mode(_) => "Режими",
+        Sec::Sleep => "Екран і сон",
+        Sec::Sound => "Звук",
+        Sec::Look => "Вигляд",
+        Sec::App => "Програма",
+    }
+}
+
+/// A line of a list that opens a screen: name, what is set there now, an arrow.
+fn entry(ui: &mut Ui, pal: &Pal, icon: Option<(Sec, &View)>, title: &str, now: &str) -> bool {
+    let w = ui.available_width();
+    let (rect, r) = ui.allocate_exact_size(vec2(w, 66.0), Sense::click());
+    let r = named(r, title);
+    let (h, d) = feel(ui, &r);
+    let q = rect.shrink(d * 1.5);
+    let bg = mix(pal.btn(), pal.hover(), h);
+    let p = ui.painter();
+    p.rect_filled(q, rad(16.0), bg);
+    let mut x = q.left() + 18.0;
+    if let Some((sec, v)) = icon {
+        section_icon(p, pos2(q.left() + 35.0, q.center().y), sec, v, pal, bg);
+        x = q.left() + 68.0;
+    }
+    let tw = q.right() - 44.0 - x;
+    line(p, pos2(x, q.center().y + 1.0), Align2::LEFT_BOTTOM, title, font(17.0), INK, tw);
+    line(p, pos2(x, q.center().y + 3.0), Align2::LEFT_TOP, now, font(14.0), DIM, tw);
+    let c = pos2(q.right() - 24.0 + h * 2.0, q.center().y);
+    p.add(Shape::line(vec![c + vec2(-3.0, -6.0), c + vec2(3.0, 0.0), c + vec2(-3.0, 6.0)], Stroke::new(2.0, mix(DIM, INK, h))));
+    focus_ring(ui, &r, q, 16.0, pal.accent());
+    ui.add_space(8.0);
+    r.clicked()
+}
+
+fn section_icon(p: &Painter, c: Pos2, sec: Sec, v: &View, pal: &Pal, bg: Color32) {
+    let col = pal.accent();
+    let st = Stroke::new(2.0, col);
+    let stroke = |r: Rect, k: f32| p.rect_stroke(r, rad(k), st, StrokeKind::Middle);
+    match sec {
+        Sec::Battery => {
+            let b = Rect::from_center_size(c - vec2(1.5, 0.0), vec2(26.0, 15.0));
+            stroke(b, 4.0);
+            p.rect_filled(Rect::from_center_size(pos2(b.right() + 3.5, c.y), vec2(3.0, 6.0)), rad(1.0), col);
+            let i = b.shrink(4.0);
+            p.rect_filled(i.with_max_x(i.left() + i.width() * v.percent.min(100) as f32 / 100.0), rad(1.0), col);
+        }
+        Sec::Games => {
+            stroke(Rect::from_center_size(c, vec2(30.0, 19.0)), 9.0);
+            let k = c - vec2(6.5, 0.0);
+            p.line_segment([k - vec2(3.5, 0.0), k + vec2(3.5, 0.0)], st);
+            p.line_segment([k - vec2(0.0, 3.5), k + vec2(0.0, 3.5)], st);
+            p.circle_filled(c + vec2(5.0, 2.0), 1.8, col);
+            p.circle_filled(c + vec2(9.0, -2.0), 1.8, col);
+        }
+        Sec::Modes | Sec::Mode(_) => {
+            for (y, x) in [(-8.0, 5.0), (0.0, -5.0), (8.0, 2.0)] {
+                p.line_segment([c + vec2(-13.0, y), c + vec2(13.0, y)], st);
+                p.circle(c + vec2(x, y), 3.6, bg, st);
+            }
+        }
+        Sec::Sleep => {
+            p.circle_filled(c - vec2(1.0, 0.0), 11.0, col);
+            p.circle_filled(c + vec2(4.5, -3.5), 9.5, bg);
+        }
+        Sec::Sound => {
+            let k = c - vec2(5.0, 0.0);
+            p.rect_filled(Rect::from_center_size(k - vec2(5.0, 0.0), vec2(6.0, 8.0)), rad(1.0), col);
+            p.add(Shape::convex_polygon(vec![k + vec2(-4.0, -4.0), k + vec2(3.0, -10.0), k + vec2(3.0, 10.0), k + vec2(-4.0, 4.0)], col, Stroke::NONE));
+            for r in [6.0, 11.0] {
+                let arc = (-8..=8).map(|i| { let a = i as f32 * 0.11; k + vec2(3.0 + r * a.cos(), r * a.sin()) }).collect();
+                p.add(Shape::line(arc, st));
+            }
+        }
+        Sec::Look => {
+            let (a, b) = theme::sample(v.theme);
+            let q = Rect::from_center_size(c, vec2(24.0, 26.0));
+            p.rect_filled(q.with_max_y(c.y), CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, a);
+            p.rect_filled(q.with_min_y(c.y), CornerRadius { nw: 0, ne: 0, sw: 7, se: 7 }, b);
+            stroke(q, 7.0);
+        }
+        Sec::App => {
+            let q = Rect::from_center_size(c, vec2(28.0, 22.0));
+            stroke(q, 5.0);
+            p.line_segment([pos2(q.left(), q.top() + 7.0), pos2(q.right(), q.top() + 7.0)], st);
+        }
+    }
+}
+
+/// A switch for one option.
+fn opt(ui: &mut Ui, v: &View, pal: &Pal, out: &mut Vec<Act>, o: Opt, title: &str, note: &str) {
+    if let Some(x) = switch(ui, pal, title, note, v.is(o)) {
+        out.push(Act::Set(o, x));
+    }
+}
+
+fn set_sleep(ui: &mut Ui, v: &View, pal: &Pal, out: &mut Vec<Act>) {
+    opt(ui, v, pal, out, Opt::KeepAwake, "Не вимикати екран", "І ноутбук не засинає");
+    opt(ui, v, pal, out, Opt::ScreenOff, "Гасити екран через 15 хв, але не засинати", "Програми працюють далі");
+    opt(ui, v, pal, out, Opt::Lid, "Не засинати із закритою кришкою", "");
+    if let Some((t, bad)) = &v.lid_note {
+        ui.add_space(10.0);
+        para(ui, t, 14.0, if *bad { WARN } else { DIM });
+    }
+    if let Some(lines) = &v.psr {
+        head(ui, "Економія на нерухомій картинці");
+        opt(ui, v, pal, out, Opt::Psr, "Panel Self Refresh", "Екран сам тримає картинку, яка не змінюється. Курсор після паузи може рушати ривком");
+        ui.add_space(10.0);
+        for l in lines {
+            para(ui, l, 14.0, DIM);
+            ui.add_space(3.0);
+        }
+        ui.add_space(8.0);
+        if row_of(ui, pal, "psr", &[("Почати порівняння заново", false)], 46.0).is_some() {
+            out.push(Act::PsrReset);
+        }
+    }
+}
+
+fn set_sound(ui: &mut Ui, v: &View, pal: &Pal, out: &mut Vec<Act>) {
+    let w = ui.available_width();
+    let db = v.boost_db.unwrap_or(0.0);
+    opt(ui, v, pal, out, Opt::Sound, "Підсилення гучності динаміків", "Через Dolby, як у MyASUS");
+    ui.add_space(16.0);
+    let (r, _) = ui.allocate_exact_size(vec2(w, 56.0), Sense::hover());
+    let t = if db > 0.0 { format!("+{db:.0} дБ") } else { "0 дБ".into() };
+    ui.painter().text(r.left_center() - vec2(2.0, 0.0), Align2::LEFT_CENTER, t, bold(48.0), INK);
+    let k = ui.ctx().animate_value_with_time(ui.scope_id().with("db"), db / 12.0, 0.4);
+    bar(ui.painter(), Rect::from_min_max(pos2(r.left() + 178.0, r.center().y - 7.0), pos2(r.right(), r.center().y + 7.0)), k, pal.track(), pal.accent());
+    ui.add_space(8.0);
+    // +10 dB sounds about twice as loud
+    let louder = if db >= 9.0 { "приблизно вдвічі" } else if db >= 5.0 { "приблизно в півтора раза" } else { "трохи" };
+    para(ui, &if db > 0.0 { format!("На слух {louder} гучніше.") } else { "Динаміки грають без підсилення.".into() }, 15.0, DIM);
+}
+
+fn set_look(ui: &mut Ui, v: &View, pal: &Pal, out: &mut Vec<Act>) {
+    let w = ui.available_width();
+    if let Some(i) = row_of(ui, pal, "shape", &[("Половини", v.shape == 0), ("Рівень заряду", v.shape == 1), ("Картки", v.shape == 2)], 48.0) {
+        out.push(Act::Shape(i as u8));
+    }
+    ui.add_space(20.0);
+    let cols = if w >= 440.0 { 4 } else { 2 };
+    let cw = (w - 12.0 * (cols as f32 - 1.0)) / cols as f32;
+    for start in (0..theme::COUNT).step_by(cols) {
+        let (r, _) = ui.allocate_exact_size(vec2(w, 146.0), Sense::hover());
+        for (k, i) in (start..(start + cols).min(theme::COUNT)).enumerate() {
+            let q = Rect::from_min_size(r.min + vec2(k as f32 * (cw + 12.0), 4.0), vec2(cw, 88.0));
+            let s = named(ui.interact(q.with_max_y(r.bottom() - 4.0), ui.scope_id().with(("theme", i)), Sense::click()), theme::name(i));
+            let (h, _) = feel(ui, &s);
+            let on = ui.ctx().animate_bool_with_time(s.id.with("on"), i == v.theme, 0.18);
+            let (a, b) = theme::sample(i);
+            let p = ui.painter();
+            let mid = q.top() + q.height() * 0.56;
+            p.rect_filled(q.with_max_y(mid), CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 }, a);
+            p.rect_filled(q.with_min_y(mid), CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 }, b);
+            p.rect_stroke(q, rad(14.0), Stroke::new(1.0, alpha(pal.edge(), 0.8 + 0.2 * h)), StrokeKind::Inside);
+            if on > 0.0 {
+                p.rect_stroke(q.expand(3.0), rad(17.0), Stroke::new(2.5, alpha(pal.accent(), on)), StrokeKind::Inside);
+            }
+            let g = p.layout(theme::name(i).into(), font(15.0), INK, cw);
+            p.galley(pos2(q.left(), q.bottom() + 7.0), g, INK);
+            if s.clicked() {
+                out.push(Act::Theme(i));
+            }
+        }
+    }
+}
+
+fn set_app(ui: &mut Ui, v: &View, pal: &Pal, out: &mut Vec<Act>) {
+    opt(ui, v, pal, out, Opt::Autostart, "Запускати разом із Windows", "Згорнутою, біля годинника");
+    opt(ui, v, pal, out, Opt::ApplyOnStart, "Повертати останній режим після запуску", "");
+    opt(ui, v, pal, out, Opt::AutoUpdate, "Оновлюватися під час запуску", "");
+    ui.add_space(20.0);
+    para(ui, &v.update, 15.0, DIM);
+    ui.add_space(10.0);
+    let t = if v.update_ready { "Перезапустити зараз" } else if v.updating { "Зачекай…" } else { "Перевірити оновлення" };
+    if row_of(ui, pal, "update", &[(t, v.update_ready)], 52.0).is_some() && !v.updating {
+        out.push(if v.update_ready { Act::Restart } else { Act::Update });
     }
 }
 
