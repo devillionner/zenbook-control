@@ -932,7 +932,7 @@ impl Ui2 {
             para(ui, &format!("Чип гальмує від нагріву: працює на {:.0}% швидкості.", v.passive), 15.0, WARN);
         }
         if let Some((a, why)) = &v.neck {
-            head(ui, &format!("Що стримує гру: {a}"));
+            head(ui, a);
             para(ui, why, 15.0, DIM);
         }
         head(ui, "Температура за 2 хвилини");

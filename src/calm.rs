@@ -34,6 +34,15 @@ const SHORT: u32 = 20;
 /// Seconds between ordinary changes of the shown time.
 const HOLD: u32 = 60;
 
+/// No finer than the guess is: half an hour, 10 minutes, near the end 5.
+fn step(h: f64) -> f64 {
+    if h >= 5.0 { 0.5 } else if h >= 1.5 { 1.0 / 6.0 } else { 1.0 / 12.0 }
+}
+
+fn round(h: f64) -> f64 {
+    (h / step(h)).round() * step(h)
+}
+
 fn add(a: &mut (f64, u32), x: f64, max: u32) {
     a.1 = (a.1 + 1).min(max);
     a.0 += (x - a.0) / a.1 as f64;
@@ -50,7 +59,7 @@ impl Forecast {
             due = *age >= HOLD;
             // a game was started or closed: do not wait for the slow average
             let ratio = self.short.0.max(0.5) / shown.max(0.5);
-            if *age >= SHORT && !(0.65..=1.5).contains(&ratio) {
+            if *age >= SHORT && self.short.1 >= 10 && !(0.65..=1.5).contains(&ratio) {
                 // still half old, so it weighs little and is looked at again soon
                 self.long = (self.short.0, FIRST);
                 (due, jump) = (true, true);
@@ -61,14 +70,21 @@ impl Forecast {
         }
         let w = self.long.0.max(0.5);
         let h = left / w;
-        // no finer than the guess is: half an hour, 10 minutes, near the end 5
-        let step = if h >= 5.0 { 0.5 } else if h >= 1.5 { 1.0 / 6.0 } else { 1.0 / 12.0 };
-        let same = self.shown.is_some_and(|(s, ..)| (h - s).abs() < step * 0.8);
+        let same = self.shown.is_some_and(|(s, ..)| (h - s).abs() < step(h) * 0.8);
         let age = if jump { HOLD - 25 } else { 0 };
         self.shown = Some(match self.shown {
             Some((s, w, _)) if same => (s, w, age),
-            _ => ((h / step).round() * step, w, age),
+            _ => (round(h), w, age),
         });
+    }
+
+    /// First guess right after the charger is pulled, until there are readings to count from.
+    pub fn guess(&mut self, w: f64, left: f64) {
+        if self.shown.is_none() {
+            let w = w.max(0.5);
+            // the first real look comes in 20 seconds
+            self.shown = Some((round(left / w), w, HOLD - 20));
+        }
     }
 
     pub fn reset(&mut self) {
@@ -127,6 +143,17 @@ mod tests {
         // truly 2.5 h, then 8.8 h
         assert!(run(90, 20.0) < 3.0);
         assert!(run(120, 5.5) > 7.4);
+    }
+
+    #[test]
+    fn guesses_at_once() {
+        let mut f = Forecast::default();
+        f.guess(9.0, 50.0);
+        assert_eq!(f.get().unwrap().0, 5.5);
+        (0..8).for_each(|i| f.add(6.0 + noise(i), 50.0));
+        assert_eq!(f.get().unwrap().0, 5.5);
+        (0..30).for_each(|i| f.add(6.0 + noise(i), 50.0));
+        assert!((7.0..=9.0).contains(&f.get().unwrap().0), "{:?}", f.get());
     }
 
     #[test]

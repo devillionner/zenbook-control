@@ -261,7 +261,7 @@ impl App {
             passive: r.passive,
             fps: self.fps_now,
             playing: self.run.is_some(),
-            neck: self.neck(),
+            neck: self.neck_now.clone(),
             chip_hist: self.hist.iter().map(|r| r.pkg_w as f32).collect(),
             temp_hist: self.hist.iter().map(|r| r.temp_c as f32).collect(),
             scale: self.scale(),

@@ -110,6 +110,9 @@ pub struct Config {
     /// colours and shape of the window, numbers from theme.rs and ui.rs
     #[serde(default)]
     pub palette: usize,
+    /// watts the laptop takes on battery besides the chip (screen, memory, Wi-Fi), learned
+    #[serde(default = "rest")]
+    pub rest_w: f64,
     #[serde(default)]
     pub shape: u8,
     /// summary of the last game that ran at least a minute
@@ -172,6 +175,10 @@ fn yes() -> bool {
     true
 }
 
+fn rest() -> f64 {
+    4.5
+}
+
 fn normal() -> usize {
     1
 }
@@ -212,6 +219,7 @@ impl Default for Config {
             game_exes: Vec::new(),
             theme: 0,
             palette: 0,
+            rest_w: rest(),
             shape: 0,
             last_game: None,
             saver: None,

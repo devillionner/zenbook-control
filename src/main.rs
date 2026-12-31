@@ -83,6 +83,8 @@ struct App {
     foot_now: [f64; 3],
     fps: calm::Steady,
     fps_now: Option<f64>,
+    /// what holds the game back, for the readings page
+    neck_now: Option<(String, String)>,
     /// mode and seconds in it, so the fan has settled before its speed is remembered
     settled: (usize, u32),
     /// frames of the running game, from PresentMon
@@ -275,6 +277,7 @@ impl App {
             foot_now: Default::default(),
             fps: Default::default(),
             fps_now: None,
+            neck_now: None,
             settled: (0, 0),
             frames: fps::Counter::new(),
             single,
@@ -813,9 +816,19 @@ impl App {
         let st = self.batt.as_ref().and_then(|b| b.status());
         self.batt_w = st.and_then(|s| s.1);
         self.stored = st.and_then(|s| s.2);
-        match (self.batt_w.filter(|w| *w > 0.2 && !power_status().0), self.stored) {
-            (Some(w), Some(left)) => self.forecast.add(w, left),
-            _ => self.forecast.reset(),
+        if st.is_none() && self.hist.len() % 10 == 0 {
+            // Windows gave the battery a new number, for example after sleep
+            self.batt = battery::Battery::open();
+        }
+        if power_status().0 {
+            self.forecast.reset();
+        } else if let Some(left) = self.stored {
+            let chip = self.recent(5).pkg_w;
+            self.forecast.guess(chip + self.cfg.rest_w, left);
+            if let Some(w) = self.batt_w.filter(|w| *w > 0.2) {
+                self.forecast.add(w, left);
+                self.cfg.rest_w += ((w - chip).clamp(1.0, 20.0) - self.cfg.rest_w) * 0.01;
+            }
         }
         self.calm_age += 1;
         if self.calm_age >= 3 || self.hist.len() < 3 {
@@ -824,6 +837,7 @@ impl App {
             let fan = self.fan.unwrap_or(0) as f64;
             // stopped is stopped, not "about 100"
             let fan = if fan < 300.0 { 0.0 } else { self.foot[0].show(fan, 100.0) };
+            self.neck_now = self.neck();
             self.fps_now = self.frames.read().map(|f| self.fps.show(f.fps, 1.0));
             self.foot_now = [fan, self.foot[1].show(self.calm.temp_c, 1.0), self.foot[2].show(self.calm.pkg_w, 1.0)];
         }
@@ -1043,42 +1057,35 @@ impl App {
         if self.run.is_none() && self.game.is_none() {
             return None;
         }
-        let (head, why) = {
-            let r = self.recent(5);
-            let at_limit = r.pkg_w >= CHIP_LIMIT_W * 0.93;
-            if let Some(f) = self.frames.read() {
-                let more = if at_limit { format!(" Чип на межі {CHIP_LIMIT_W:.0} Вт, тож більше ват теж додали б кадрів.") } else { String::new() };
-                if f.gpu_ms >= f.frame_ms * 0.85 {
-                    ("відеоядро".to_string(), format!(
-                        "Відеоядро малює кадр {:.0} мс із {:.0} мс, процесор готовий за {:.0} мс. Кадрів додадуть нижчі налаштування графіки.{more}",
-                        f.gpu_ms, f.frame_ms, f.cpu_ms))
-                } else if f.cpu_ms >= f.frame_ms * 0.85 {
-                    ("процесор".to_string(), format!(
-                        "Процесор готує кадр {:.0} мс із {:.0} мс, а відеоядру вистачає {:.0} мс. Допоможе режим із вищою частотою ядер.",
-                        f.cpu_ms, f.frame_ms, f.gpu_ms))
-                } else {
-                    ("нічого".to_string(), format!(
-                        "Кадр готовий за {:.0} мс, а показується раз на {:.0} мс: гра чекає на VSync чи межу FPS.",
-                        f.cpu_ms.max(f.gpu_ms), f.frame_ms))
-                }
-            } else if r.gpu_util >= 90.0 {
-                let why = if at_limit {
-                    format!("Відеоядро зайняте на {:.0}%, а чип на межі {CHIP_LIMIT_W:.0} Вт. Кадрів додадуть нижчі налаштування графіки або більше ват.", r.gpu_util)
-                } else {
-                    format!("Відеоядро зайняте на {:.0}%. Кадрів додадуть нижчі налаштування графіки.", r.gpu_util)
-                };
-                ("відеоядро".to_string(), why)
-            } else if r.core_max >= 85.0 {
-                ("процесор".to_string(), format!(
-                    "Одне з ядер зайняте на {:.0}%, а відеоядро лише на {:.0}% і чекає на нього. Допоможе режим із вищою частотою ядер.",
-                    r.core_max, r.gpu_util))
-            } else {
-                ("нічого".to_string(), format!(
-                    "Відеоядро зайняте на {:.0}%, ядра до {:.0}%. Найімовірніше, гра сама обмежує кадри: VSync чи межа FPS.",
-                    r.gpu_util, r.core_max))
-            }
+        let r = self.recent(5);
+        // (graphics is the slow one, processor is the slow one, share of time left over)
+        let (gpu, cpu, spare) = match self.frames.read() {
+            Some(f) => (f.gpu_ms >= f.frame_ms * 0.85, f.cpu_ms >= f.frame_ms * 0.85, 1.0 - f.gpu_ms.max(f.cpu_ms) / f.frame_ms),
+            None => (r.gpu_util >= 90.0, r.core_max >= 85.0, 1.0 - r.gpu_util.max(r.core_max) / 100.0),
         };
-        Some((head, why))
+        let (head, why) = if gpu {
+            let mut t = "Відеоядро працює на повну і швидше малювати не може. Щоб кадрів стало більше, знизь у грі графіку або роздільність.".to_string();
+            if r.pkg_w >= CHIP_LIMIT_W * 0.93 {
+                t += &format!(" Чип уже бере свої {CHIP_LIMIT_W:.0} Вт, більше ноутбук довго не дасть.");
+            }
+            ("Гру стримує відеоядро", t)
+        } else if cpu {
+            ("Гру стримує процесор", "Він не встигає готувати кадри, а відеоядро на нього чекає. Нижча графіка тут не допоможе. Спробуй режим «Звичайний» або «Максимум»: у них ядра швидші.".to_string())
+        } else {
+            let level = self.limited_game().map_or(0, |g| self.fps_level(&g)).clamp(0, 2) as usize;
+            let cap = [60.0, 40.0, 30.0][level];
+            let fps = self.frames.read().map_or(0.0, |f| f.fps);
+            let limited = self.cfg.battery_games && !power_status().0;
+            let by = if limited && level > 0 && (fps - cap).abs() < 4.0 {
+                format!("Вище {cap:.0} кадрів не пускає ліміт, який ти поставив для цієї гри.")
+            } else if (56.0..=64.0).contains(&fps) {
+                "Більше 60 кадрів твій екран однаково не покаже.".into()
+            } else {
+                "Кадри, найімовірніше, обмежує сама гра.".into()
+            };
+            ("Потужності вистачає", format!("Ноутбук малює кадри із запасом, вільно приблизно {:.0}%. {by}", ((spare * 10.0).round() * 10.0).clamp(10.0, 90.0)))
+        };
+        Some((head.into(), why))
     }
 }
 
