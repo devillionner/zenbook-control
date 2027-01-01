@@ -60,24 +60,23 @@ pub fn set_psr(enable: bool) -> bool {
 }
 
 const KEYS: &str = r"SOFTWARE\ASUS\ASUS System Control Interface\AsusOptimization\ASUS Keyboard Hotkeys";
-/// ASUS counts seconds without a touch: this is its own default ...
-const LIGHT_AUTO: u32 = 60;
-/// ... and a week, which is as good as never
-const LIGHT_KEEP: u32 = 7 * 24 * 3600;
+/// `TurnOffKeybdLightMode`: 3 is the ASUS default (after a minute, on charger and battery), 0 is never.
+/// The seconds next to it are left alone: the service puts 60 back if it does not like the number.
+const LIGHT_AUTO: u32 = 3;
+const LIGHT_KEEP: u32 = 0;
 
 /// Does the ASUS service turn the keyboard light off by itself? None: it has no such setting here.
 pub fn key_light_auto() -> Option<bool> {
-    let ac = reg_dword(KEYS, "TurnOffKeybdLight")?;
-    let dc = reg_dword(KEYS, "TurnOffKeybdLightDC").unwrap_or(ac);
-    Some(ac.min(dc) < LIGHT_KEEP)
+    reg_dword(KEYS, "TurnOffKeybdLightMode").map(|v| v != LIGHT_KEEP)
 }
 
 /// Ask for admin (UAC) in the background; `key_light_auto` shows what came of it.
-/// The service reads the value when it starts, so it is restarted.
+/// The service is told with its own event: restarting it would put the light out.
 pub fn set_key_light_auto(auto: bool) {
     let v = if auto { LIGHT_AUTO } else { LIGHT_KEEP };
     let script = format!(
-        "$k='HKLM:\\{KEYS}'; foreach($n in 'TurnOffKeybdLight','TurnOffKeybdLightDC'){{Set-ItemProperty $k -Name $n -Value {v} -Type DWord}}; Restart-Service ASUSOptimization -Force"
+        "$ErrorActionPreference='Stop'; Set-ItemProperty 'HKLM:\\{KEYS}' -Name TurnOffKeybdLightMode -Value {v} -Type DWord; \
+         $e=[Threading.EventWaitHandle]::OpenExisting('Global\\ASUS ASLDRSrv KeybdLight Idle Behavior Change Event','Modify'); [void]$e.Set()"
     );
     std::thread::spawn(move || elevated(&script));
 }
