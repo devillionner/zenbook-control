@@ -17,7 +17,7 @@ fn limit_ms() -> u64 {
 }
 
 /// Tick of the last key press or mouse move, and how long ago it was, ms.
-fn last_input() -> Option<(u32, u64)> {
+pub fn last_input() -> Option<(u32, u64)> {
     let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
     unsafe { GetLastInputInfo(&mut i).as_bool().then(|| (i.dwTime, GetTickCount().wrapping_sub(i.dwTime) as u64)) }
 }

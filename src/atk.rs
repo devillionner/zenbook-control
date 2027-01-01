@@ -15,6 +15,8 @@ pub const DEV_MODE: u32 = 0x0011_0019; // Vivobook/Zenbook performance (fan) mod
 pub const DEV_FAN_CPU: u32 = 0x0011_0013; // fan speed, value * 100 = RPM
 pub const DEV_BATTERY_LIMIT: u32 = 0x0012_0057; // charge limit, percent
 
+pub const DEV_KEY_LIGHT: u32 = 0x0005_0021; // keyboard light: 0x80 + level 0..3 to set
+
 pub struct Atk(HANDLE);
 
 impl Atk {
@@ -71,6 +73,15 @@ impl Atk {
 
     pub fn set(&self, dev: u32, value: u32) -> bool {
         self.call(DEVS, &[dev, value]).is_some()
+    }
+
+    /// Keyboard light level 0..3, or None if the laptop has no such light.
+    pub fn key_light(&self) -> Option<u32> {
+        self.get(DEV_KEY_LIGHT).map(|v| v & 3)
+    }
+
+    pub fn set_key_light(&self, level: u32) -> bool {
+        self.set(DEV_KEY_LIGHT, 0x80 | level.min(3))
     }
 
     pub fn fan_rpm(&self) -> Option<u32> {

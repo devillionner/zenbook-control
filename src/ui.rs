@@ -1248,7 +1248,7 @@ fn set_sleep(ui: &mut Ui, v: &View, pal: &Pal, out: &mut Vec<Act>) {
     }
     if v.key_light {
         head(ui, "Клавіатура");
-        opt(ui, v, pal, out, Opt::KeyLight, "Підсвітка гасне сама", "Через хвилину без дотику. Зміну треба підтвердити у вікні Windows");
+        opt(ui, v, pal, out, Opt::KeyLight, "Підсвітка гасне сама", "Через хвилину без дотику. Від дотику вмикається знову");
     }
     if let Some(lines) = &v.psr {
         head(ui, "Економія на нерухомій картинці");

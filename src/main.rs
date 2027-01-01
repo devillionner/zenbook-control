@@ -12,6 +12,7 @@ mod display;
 mod fps;
 mod frame;
 mod games;
+mod keylight;
 mod lid;
 mod plan;
 mod saver;
@@ -91,6 +92,9 @@ struct App {
     frames: fps::Counter,
     single: single::Single,
     screen: saver::Screen,
+    key_light: keylight::KeyLight,
+    /// the laptop has a keyboard light we can set
+    has_key_light: bool,
     blackout: blackout::Blackout,
     /// no new blackout before this time, while a mode change still sets the brightness
     blackout_after: Instant,
@@ -230,6 +234,7 @@ impl App {
         let cfg = config::load();
         trace("new: atk");
         let atk = atk::Atk::open();
+        let has_key_light = atk.as_ref().is_some_and(|a| a.key_light().is_some());
         trace("new: sensors");
         let sens = sensors::Sensors::new();
         trace("new: battery");
@@ -282,6 +287,8 @@ impl App {
             frames: fps::Counter::new(),
             single,
             screen: saver::Screen::start(),
+            key_light: Default::default(),
+            has_key_light,
             blackout: Default::default(),
             blackout_after: Instant::now(),
             ac_was: power_status().0,
@@ -625,6 +632,22 @@ impl App {
         }
     }
 
+    fn check_key_light(&mut self) {
+        let (Some(a), true, Some((_, ms))) = (&self.atk, self.has_key_light, blackout::last_input()) else { return };
+        // nothing to do until a touch, so the laptop is not asked ten times a second
+        if self.key_light.dark() && self.cfg.key_light_auto && ms >= keylight::AFTER * 1000 {
+            return;
+        }
+        let Some(now) = a.key_light() else { return };
+        let was = self.key_light.dark();
+        if let Some(v) = self.key_light.step(now, ms / 1000, self.cfg.key_light_auto) {
+            let ok = a.set_key_light(v);
+            if !ok || was != self.key_light.dark() {
+                trace(&format!("key light: {now} -> {v}, {ok}"));
+            }
+        }
+    }
+
     fn check_blackout(&mut self) {
         match self.blackout.tick(self.cfg.screen_off && Instant::now() >= self.blackout_after) {
             Some(blackout::Change::Dark) => {
@@ -648,6 +671,9 @@ impl App {
     fn unblack(&mut self) {
         trace("blackout: off");
         self.blackout.close();
+        if let (Some(v), Some(a)) = (self.key_light.leave(), &self.atk) {
+            a.set_key_light(v);
+        }
         if let Some(v) = self.cfg.dim_saved {
             self.screen.send(saver::Job::Unblack(v));
         }
@@ -1103,10 +1129,11 @@ impl eframe::App for App {
         }
         self.check_screen();
         self.check_blackout();
+        self.check_key_light();
         self.tick_sensors();
         self.run_tray(ctx);
         self.check_update(ctx);
-        ctx.request_repaint_after(Duration::from_millis(if self.blackout.dark() { 100 } else { 500 }));
+        ctx.request_repaint_after(Duration::from_millis(if self.blackout.dark() || self.key_light.dark() { 100 } else { 500 }));
     }
 
     /// The screen thread dies with the program, so the brightness is put back right here.

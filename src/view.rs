@@ -214,7 +214,6 @@ impl App {
         keys.retain(|k| seen.insert(k.clone()));
         keys.truncate(8);
 
-        let key_light = display::key_light_auto();
         let mut set = Vec::new();
         for (o, yes) in [
             (Opt::BatteryGames, c.battery_games),
@@ -223,7 +222,7 @@ impl App {
             (Opt::KeepAwake, c.keep_awake),
             (Opt::ScreenOff, c.screen_off),
             (Opt::Lid, c.lid_on),
-            (Opt::KeyLight, key_light == Some(true)),
+            (Opt::KeyLight, c.key_light_auto),
             (Opt::Sound, self.boost.is_some_and(|d| d > 0.0)),
             (Opt::Autostart, self.autostart),
             (Opt::ApplyOnStart, c.apply_on_start),
@@ -242,7 +241,7 @@ impl App {
             update::State::Failed(e) => format!("Не вдалося оновити: {e}."),
         };
         View {
-            key_light: key_light.is_some(),
+            key_light: self.has_key_light,
             ac,
             percent,
             left: forecast.map(|f| f.0),
@@ -374,10 +373,7 @@ impl App {
                 keep_awake(yes);
             }
             Opt::Lid => self.set_lid(yes),
-            Opt::KeyLight => {
-                display::set_key_light_auto(yes);
-                self.status = "Підтвердь зміну у вікні Windows.".into();
-            }
+            Opt::KeyLight => self.cfg.key_light_auto = yes,
             Opt::Sound => {
                 if sound::set_boost(yes) {
                     self.status = if yes { "Підсилення звуку увімкнено.".into() } else { "Підсилення звуку вимкнено.".into() };
