@@ -20,11 +20,11 @@ const LIBRARIES: [&str; 5] = [
     "\\riot games\\",
 ];
 /// Helpers that live in game folders but are not the game itself.
-const SKIP_DIRS: [&str; 5] = [
-    "\\steamworks shared\\", "\\xboxgames\\gamesave\\", "\\_commonredist\\", "\\wallpaper_engine\\", "\\lossless scaling\\",
+const SKIP_DIRS: [&str; 6] = [
+    "\\steamworks shared\\", "\\xboxgames\\gamesave\\", "\\_commonredist\\", "\\wallpaper_engine\\", "\\lossless scaling\\", "\\launcher\\",
 ];
-const SKIP_FILES: [&str; 11] = [
-    "crash", "report", "unins", "redist", "setup", "install", "anticheat", "helper", "update", "vc_", "launcher",
+const SKIP_FILES: [&str; 13] = [
+    "crash", "report", "unins", "redist", "setup", "install", "anticheat", "helper", "update", "vc_", "launcher", "subprocess", "cefsharp",
 ];
 
 pub struct Watcher {

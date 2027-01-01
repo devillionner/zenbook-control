@@ -15,7 +15,7 @@ fn comma(x: f64) -> String {
 /// Name of a game from the name of its file.
 fn nice(file: &str) -> String {
     let low = file.to_lowercase();
-    let known = [("robloxplayer", "Roblox"), ("civilizationvii", "Civilization VII"), ("civilizationvi", "Civilization VI"), ("civilizationv", "Civilization V"), ("pathofexile", "Path of Exile")];
+    let known = [("robloxplayer", "Roblox"), ("civilizationvii", "Civilization VII"), ("civilizationvi", "Civilization VI"), ("civilizationv", "Civilization V"), ("pathofexile", "Path of Exile"), ("bg3", "Baldur's Gate 3")];
     if let Some((_, n)) = known.iter().find(|(k, _)| low.starts_with(k)) {
         return n.to_string();
     }
