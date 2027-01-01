@@ -56,6 +56,33 @@ pub fn set_psr(enable: bool) -> bool {
     let script = format!(
         "$k='HKLM:\\{k}'; $v=[int](Get-ItemProperty $k).FeatureTestControl; Set-ItemProperty $k -Name FeatureTestControl -Value ($v {op}) -Type DWord"
     );
+    elevated(&script)
+}
+
+const KEYS: &str = r"SOFTWARE\ASUS\ASUS System Control Interface\AsusOptimization\ASUS Keyboard Hotkeys";
+/// ASUS counts seconds without a touch: this is its own default ...
+const LIGHT_AUTO: u32 = 60;
+/// ... and a week, which is as good as never
+const LIGHT_KEEP: u32 = 7 * 24 * 3600;
+
+/// Does the ASUS service turn the keyboard light off by itself? None: it has no such setting here.
+pub fn key_light_auto() -> Option<bool> {
+    let ac = reg_dword(KEYS, "TurnOffKeybdLight")?;
+    let dc = reg_dword(KEYS, "TurnOffKeybdLightDC").unwrap_or(ac);
+    Some(ac.min(dc) < LIGHT_KEEP)
+}
+
+/// Ask for admin (UAC) in the background; `key_light_auto` shows what came of it.
+/// The service reads the value when it starts, so it is restarted.
+pub fn set_key_light_auto(auto: bool) {
+    let v = if auto { LIGHT_AUTO } else { LIGHT_KEEP };
+    let script = format!(
+        "$k='HKLM:\\{KEYS}'; foreach($n in 'TurnOffKeybdLight','TurnOffKeybdLightDC'){{Set-ItemProperty $k -Name $n -Value {v} -Type DWord}}; Restart-Service ASUSOptimization -Force"
+    );
+    std::thread::spawn(move || elevated(&script));
+}
+
+fn elevated(script: &str) -> bool {
     let enc: String = {
         let b: Vec<u8> = script.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
         base64(&b)

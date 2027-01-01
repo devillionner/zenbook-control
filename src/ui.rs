@@ -48,6 +48,7 @@ pub enum Opt {
     KeepAwake,
     ScreenOff,
     Lid,
+    KeyLight,
     Sound,
     Autostart,
     ApplyOnStart,
@@ -57,6 +58,8 @@ pub enum Opt {
 
 #[derive(Clone, Default)]
 pub struct View {
+    /// the laptop lets us change when the keyboard light goes off
+    pub key_light: bool,
     pub ac: bool,
     pub percent: u8,
     /// hours left on battery
@@ -1142,7 +1145,7 @@ fn sec_name(s: Sec) -> &'static str {
         Sec::Battery => "Батарея",
         Sec::Games => "Ігри",
         Sec::Modes | Sec::Mode(_) => "Режими",
-        Sec::Sleep => "Екран і сон",
+        Sec::Sleep => "Екран, клавіатура й сон",
         Sec::Sound => "Звук",
         Sec::Look => "Вигляд",
         Sec::App => "Програма",
@@ -1242,6 +1245,10 @@ fn set_sleep(ui: &mut Ui, v: &View, pal: &Pal, out: &mut Vec<Act>) {
     if let Some((t, bad)) = &v.lid_note {
         ui.add_space(10.0);
         para(ui, t, 14.0, if *bad { WARN } else { DIM });
+    }
+    if v.key_light {
+        head(ui, "Клавіатура");
+        opt(ui, v, pal, out, Opt::KeyLight, "Підсвітка гасне сама", "Через хвилину без дотику. Зміну треба підтвердити у вікні Windows");
     }
     if let Some(lines) = &v.psr {
         head(ui, "Економія на нерухомій картинці");
