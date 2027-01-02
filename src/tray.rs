@@ -19,7 +19,7 @@ pub struct Tray {
 }
 
 /// Ready pictures, 32x32 RGBA one after another: quiet, normal, game, energy saving, maximum.
-/// The same "Z" as the program's own icon, in the colour of the mode.
+/// The same bolt as the program's own icon, in the colour of the mode.
 const PICTURES: &[u8] = include_bytes!("../assets/icon/tray32.rgba");
 const ONE: usize = 32 * 32 * 4;
 
