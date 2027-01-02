@@ -51,7 +51,6 @@ pub enum Opt {
     KeyLight,
     Sound,
     Autostart,
-    ApplyOnStart,
     AutoUpdate,
     Psr,
 }
@@ -1324,7 +1323,6 @@ fn set_look(ui: &mut Ui, v: &View, pal: &Pal, out: &mut Vec<Act>) {
 
 fn set_app(ui: &mut Ui, v: &View, pal: &Pal, out: &mut Vec<Act>) {
     opt(ui, v, pal, out, Opt::Autostart, "Запускати разом із Windows", "Згорнутою, біля годинника");
-    opt(ui, v, pal, out, Opt::ApplyOnStart, "Повертати останній режим після запуску", "");
     opt(ui, v, pal, out, Opt::AutoUpdate, "Оновлюватися під час запуску", "");
     ui.add_space(20.0);
     para(ui, &v.update, 15.0, DIM);

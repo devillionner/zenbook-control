@@ -225,7 +225,6 @@ impl App {
             (Opt::KeyLight, c.key_light_auto),
             (Opt::Sound, self.boost.is_some_and(|d| d > 0.0)),
             (Opt::Autostart, self.autostart),
-            (Opt::ApplyOnStart, c.apply_on_start),
             (Opt::AutoUpdate, c.auto_update),
             (Opt::Psr, self.psr_reg == Some(true)),
         ] {
@@ -362,7 +361,7 @@ impl App {
                 self.cfg.auto_game = yes;
                 if !yes {
                     self.game = None;
-                    self.before_game = None;
+                    self.cfg.before_game = None;
                 }
             }
             Opt::AutoSaver => self.cfg.auto_saver = yes,
@@ -388,7 +387,6 @@ impl App {
                     self.status = "Не вдалося змінити автозапуск.".into();
                 }
             }
-            Opt::ApplyOnStart => self.cfg.apply_on_start = yes,
             Opt::AutoUpdate => self.cfg.auto_update = yes,
             Opt::Psr => {
                 self.status = if display::set_psr(yes) {

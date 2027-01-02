@@ -74,7 +74,12 @@ pub struct Config {
     pub profiles: Vec<Profile>,
     pub active: usize,
     pub battery_limit: u32,
+    /// not used any more, the picked mode always comes back; older versions need it in the file
+    #[serde(default = "yes")]
     pub apply_on_start: bool,
+    /// mode to go back to after the running game (survives a crash)
+    #[serde(default)]
+    pub before_game: Option<usize>,
     /// boot time (unix minutes) and the PSR setting that was active at that boot
     #[serde(default)]
     pub boot_min: u64,
@@ -209,7 +214,8 @@ impl Default for Config {
             ],
             active: 1,
             battery_limit: 80,
-            apply_on_start: false,
+            apply_on_start: true,
+            before_game: None,
             boot_min: 0,
             psr_at_boot: None,
             psr_stats: Default::default(),
@@ -241,6 +247,11 @@ impl Default for Config {
 pub fn path() -> PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
     PathBuf::from(base).join("ZenbookControl").join("config.json")
+}
+
+/// False only before the very first save.
+pub fn exists() -> bool {
+    path().exists()
 }
 
 pub fn load() -> Config {

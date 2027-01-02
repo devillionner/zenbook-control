@@ -45,6 +45,9 @@ struct App {
     mode_raw: Option<u32>,
     /// seconds in a row that the laptop has been in another fan mode than the chosen one
     drift: u32,
+    /// seconds since the charge limit was last compared with the picked one
+    limit_age: u32,
+    limit_drift: u32,
     /// frame limit last given to the graphics driver
     fps_set: Option<arc::Endurance>,
     status: String,
@@ -56,7 +59,6 @@ struct App {
     games: games::Watcher,
     /// game that switched the mode, the mode to go back to, and when the game was last seen
     game: Option<String>,
-    before_game: Option<usize>,
     game_gone: Option<Instant>,
     autostart: bool,
     start_minimized: bool,
@@ -253,6 +255,8 @@ impl App {
             fan: None,
             mode_raw: None,
             drift: 0,
+            limit_age: 0,
+            limit_drift: 0,
             fps_set: None,
             status: String::new(),
             batt,
@@ -262,7 +266,6 @@ impl App {
             measure: None,
             games: games::Watcher::start(cfg.game_exes.clone()),
             game: None,
-            before_game: None,
             game_gone: None,
             autostart: autostart::enabled(),
             start_minimized: std::env::args().any(|a| a == autostart::FLAG),
@@ -306,21 +309,22 @@ impl App {
             // let the brightness come back first, otherwise the next blackout remembers 0
             a.blackout_after = Instant::now() + Duration::from_secs(20);
         }
-        if a.cfg.apply_on_start {
+        if config::exists() {
+            // the picked mode and limit win over what the laptop woke up with:
+            // a crash or a power reset drops them to the ASUS defaults
+            if let Some(b) = a.cfg.before_game.take().filter(|b| *b < a.cfg.profiles.len()) {
+                // closed while a game was running: the mode from before it
+                a.cfg.active = b;
+            }
             a.apply(a.cfg.active);
             a.apply_battery();
-        } else if let Some(v) = a.atk.as_ref().and_then(|x| x.get(atk::DEV_BATTERY_LIMIT)) {
-            // show the limit the laptop really has now (0 = no limit set)
-            a.cfg.battery_limit = if (40..=100).contains(&v) { v } else { 100 };
-        }
-        if !a.cfg.apply_on_start && a.saver_on() {
-            // the energy-saving mode stays on after a restart until it is turned off
-        } else if !a.cfg.apply_on_start {
-            // highlight the mode the laptop is really in now
-            if let Some(m) = a.atk.as_ref().and_then(|x| x.get(atk::DEV_MODE)) {
-                if let Some(i) = a.cfg.profiles.iter().position(|p| p.asus_mode == m && p.name != config::SAVER) {
-                    a.cfg.active = i;
-                }
+        } else if let Some(x) = a.atk.as_ref() {
+            // the very first start: take over what the laptop has now (0 = no limit set)
+            if let Some(v) = x.get(atk::DEV_BATTERY_LIMIT) {
+                a.cfg.battery_limit = if (40..=100).contains(&v) { v } else { 100 };
+            }
+            if let Some(i) = x.get(atk::DEV_MODE).and_then(|m| a.cfg.profiles.iter().position(|p| p.asus_mode == m && p.name != config::SAVER)) {
+                a.cfg.active = i;
             }
         }
         // the charger was plugged in or pulled while the app was closed
@@ -496,6 +500,26 @@ impl App {
         }
     }
 
+    /// The ASUS service can also set its own charge limit after the app has started.
+    fn hold_limit(&mut self) {
+        self.limit_age += 1;
+        if self.limit_age < 30 {
+            return;
+        }
+        self.limit_age = 0;
+        let want = self.cfg.battery_limit.clamp(40, 100);
+        let Some(now) = self.atk.as_ref().and_then(|a| a.get(atk::DEV_BATTERY_LIMIT)) else { return };
+        // 0 = no limit set
+        if (if now == 0 { 100 } else { now }) != want {
+            self.limit_drift += 1;
+            // not forever, the log is a plain file
+            if self.limit_drift <= 20 {
+                trace(&format!("charge limit: {now} instead of {want}, set back"));
+            }
+            self.apply_battery();
+        }
+    }
+
     /// Running game as a key of `game_fps`.
     fn limited_game(&self) -> Option<String> {
         self.games.limited.lock().ok()?.as_deref().map(game_key)
@@ -567,9 +591,9 @@ impl App {
                 return false;
             }
             let back = self.saver_back();
-            if self.before_game == Some(s) {
+            if self.cfg.before_game == Some(s) {
                 // a game is running: change only the mode that comes back after it
-                self.before_game = Some(back);
+                self.cfg.before_game = Some(back);
                 return false;
             }
             if self.cfg.active != s {
@@ -579,10 +603,10 @@ impl App {
         } else {
             if self.game.is_some() {
                 // do not slow a running game down: save energy after it
-                if let Some(b) = self.before_game.filter(|b| *b != s) {
+                if let Some(b) = self.cfg.before_game.filter(|b| *b != s) {
                     self.cfg.saver_return = b;
                     self.cfg.saver_auto = true;
-                    self.before_game = Some(s);
+                    self.cfg.before_game = Some(s);
                 }
                 return false;
             }
@@ -695,7 +719,7 @@ impl App {
     /// A mode picked by hand. Picking the energy-saving mode again turns it off.
     fn pick(&mut self, i: usize) {
         // a mode picked by hand stays, even after the game closes
-        let before = self.before_game.take().unwrap_or(self.cfg.active);
+        let before = self.cfg.before_game.take().unwrap_or(self.cfg.active);
         self.cfg.saver_auto = false;
         if self.saver_mode() != Some(i) {
             self.apply(i);
@@ -728,7 +752,7 @@ impl App {
                     let first = self.game.is_none();
                     self.game = Some(name.clone());
                     if first && self.cfg.active != gm {
-                        self.before_game = Some(self.cfg.active);
+                        self.cfg.before_game = Some(self.cfg.active);
                         self.apply(gm);
                         self.status = format!("Запущено гру {name}: увімкнено «{}».", self.cfg.profiles[gm].name);
                     }
@@ -739,7 +763,7 @@ impl App {
                 if since.elapsed() >= Duration::from_secs(10) {
                     let name = self.game.take().unwrap_or_default();
                     self.game_gone = None;
-                    if let Some(b) = self.before_game.take() {
+                    if let Some(b) = self.cfg.before_game.take() {
                         if self.cfg.active == gm {
                             self.apply(b);
                             self.status = format!("Гру {name} закрито: повернуто «{}».", self.cfg.profiles[b].name);
@@ -901,6 +925,7 @@ impl App {
             }
         }
         self.hold_fan_mode();
+        self.hold_limit();
         self.hold_games();
         self.check_game();
         self.track_game();
