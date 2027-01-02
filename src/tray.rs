@@ -18,47 +18,21 @@ pub struct Tray {
     shown_tip: String,
 }
 
-/// Colour of the icon for each mode: quiet, normal, game, maximum, energy saving.
-fn mode_rgb(i: usize) -> [u8; 3] {
-    match i {
-        0 => [70, 170, 160],
-        1 => [70, 140, 220],
-        2 => [90, 185, 90],
-        4 => [150, 115, 215],
-        _ => [230, 120, 50],
-    }
-}
+/// Ready pictures, 32x32 RGBA one after another: quiet, normal, game, energy saving, maximum.
+/// The same "Z" as the program's own icon, in the colour of the mode.
+const PICTURES: &[u8] = include_bytes!("../assets/icon/tray32.rgba");
+const ONE: usize = 32 * 32 * 4;
 
-/// A round icon with a white "Z", in the colour of the mode.
-pub fn icon_rgba(i: usize, size: u32) -> Vec<u8> {
-    let [r, g, b] = mode_rgb(i);
-    let s = size as f32;
-    let k = s / 32.0;
-    let mut px = vec![0u8; (size * size * 4) as usize];
-    for y in 0..size {
-        for x in 0..size {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let d = ((fx - s / 2.0).powi(2) + (fy - s / 2.0).powi(2)).sqrt();
-            let a = (s / 2.0 - d + 0.5).clamp(0.0, 1.0);
-            if a <= 0.0 {
-                continue;
-            }
-            // "Z": top bar, bottom bar, diagonal (32 px design, scaled)
-            let (ux, uy) = (fx / k, fy / k);
-            let top = (9.0..12.0).contains(&uy) && (10.0..22.0).contains(&ux);
-            let bot = (20.0..23.0).contains(&uy) && (10.0..22.0).contains(&ux);
-            let diag = (11.0..21.0).contains(&uy) && (ux - (22.0 - (uy - 9.0) * 12.0 / 14.0)).abs() < 1.7;
-            let o = ((y * size + x) * 4) as usize;
-            let c = if top || bot || diag { [255, 255, 255] } else { [r, g, b] };
-            px[o..o + 3].copy_from_slice(&c);
-            px[o + 3] = (a * 255.0) as u8;
-        }
-    }
-    px
-}
+/// The program's own icon, 64x64 RGBA.
+pub const APP: &[u8] = include_bytes!("../assets/icon/app64.rgba");
 
 fn icon(i: usize) -> Option<Icon> {
-    Icon::from_rgba(icon_rgba(i, 32), 32, 32).ok()
+    let k = match i {
+        0..=2 => i,
+        4 => 3,
+        _ => 4,
+    };
+    Icon::from_rgba(PICTURES[k * ONE..(k + 1) * ONE].to_vec(), 32, 32).ok()
 }
 
 impl Tray {

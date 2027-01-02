@@ -671,9 +671,6 @@ impl App {
     fn unblack(&mut self) {
         trace("blackout: off");
         self.blackout.close();
-        if let (Some(v), Some(a)) = (self.key_light.leave(), &self.atk) {
-            a.set_key_light(v);
-        }
         if let Some(v) = self.cfg.dim_saved {
             self.screen.send(saver::Job::Unblack(v));
         }
@@ -1133,12 +1130,18 @@ impl eframe::App for App {
         self.tick_sensors();
         self.run_tray(ctx);
         self.check_update(ctx);
-        ctx.request_repaint_after(Duration::from_millis(if self.blackout.dark() || self.key_light.dark() { 100 } else { 500 }));
+        // the sensors are read once a second; more often only where a touch must be noticed at once
+        let fast = self.blackout.dark() || (self.key_light.dark() && self.cfg.key_light_auto);
+        let wait = if fast { 100 } else if !self.hidden && ctx.input(|i| i.focused) { 500 } else { 1000 };
+        ctx.request_repaint_after(Duration::from_millis(wait));
     }
 
     /// The screen thread dies with the program, so the brightness is put back right here.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.blackout.close();
+        if let (Some(v), Some(a)) = (self.key_light.leave(), &self.atk) {
+            a.set_key_light(v);
+        }
         if let Some(v) = self.cfg.dim_saved {
             if saver::set_brightness(v) {
                 self.cfg.dim_saved = None;
@@ -1176,7 +1179,7 @@ fn main() -> eframe::Result {
     std::panic::set_hook(Box::new(|i| trace(&format!("PANIC: {i}"))));
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([560.0, 730.0]).with_min_inner_size([420.0, 600.0]).with_title("Zenbook Control").with_decorations(false)
-            .with_icon(std::sync::Arc::new(egui::IconData { rgba: tray::icon_rgba(1, 64), width: 64, height: 64 })),
+            .with_icon(std::sync::Arc::new(egui::IconData { rgba: tray::APP.to_vec(), width: 64, height: 64 })),
         ..Default::default()
     };
     eframe::run_native("Zenbook Control", opts, Box::new(|cc| {

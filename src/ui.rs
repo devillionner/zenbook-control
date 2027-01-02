@@ -520,8 +520,16 @@ impl Ui2 {
             busy |= n != *s || n != to;
             *s = n;
         }
-        go(&mut self.chip, v.chip as f32, 0.25, 0.05);
-        go(&mut self.rpm, v.fan.unwrap_or(0) as f32, 0.4, 25.0);
+        // sensors change all the time: nobody looks at a window without focus, so no smooth change
+        // there, otherwise every new number costs the graphics a second of drawing at full speed
+        if focus && now - self.moved < 30.0 {
+            go(&mut self.chip, v.chip as f32, 0.25, 0.05);
+        } else {
+            self.chip = v.chip as f32;
+        }
+        // only how fast the fan turns; the next frame of the fan moves it on
+        let rpm = v.fan.unwrap_or(0) as f32;
+        self.rpm += (rpm - self.rpm) * if focus { 1.0 - (-dt / 0.4).exp() } else { 1.0 };
         let news = v.toast.is_some();
         if let Some(t) = &v.toast {
             self.said.clone_from(t);
@@ -554,7 +562,7 @@ impl Ui2 {
         if moved {
             self.moved = now;
         }
-        let watch = focus && now - self.moved < if v.ac { 30.0 } else { 5.0 };
+        let watch = focus && now - self.moved < if v.ac { 10.0 } else { 5.0 };
         if watch {
             self.turn = (self.turn + self.rpm / 60.0 * dt * 0.45) % std::f32::consts::TAU;
             self.wave = (self.wave + dt / 7.0) % 1.0;
@@ -562,7 +570,7 @@ impl Ui2 {
         if busy || moving.get() {
             ctx.request_repaint();
         } else if watch && (self.rpm > 0.0 || v.shape == 1) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            ctx.request_repaint_after(std::time::Duration::from_millis(40));
         }
         pal
     }
